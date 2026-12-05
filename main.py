@@ -26,6 +26,8 @@ GRAPHQL_API = "https://api.github.com/graphql"
 # 订阅目标可写成 owner/repo、host/owner/repo 或完整 URL；非 GitHub 主机走 https://<host>/api/v1
 DEFAULT_REPO_HOST = "github.com"
 GITHUB_HOSTS = {"github.com", "www.github.com", "api.github.com"}
+GITEE_HOST = "gitee.com"
+GITEE_HOSTS = {"gitee.com", "www.gitee.com"}
 EVENT_NAMES = ("issues", "commits", "releases")
 
 KV_LAST_CURSOR_PREFIX = "ghd_cursor_"
@@ -77,7 +79,7 @@ def get_group_id_from_session(session: str) -> str:
     "astrbot_plugin_github_dynamics",
     "CecilyGao",
     "通过 GitHub API 监听用户动态、仓库(Issues/Commits/Releases)及组织项目动态，支持私有仓库，多会话独立订阅与定时推送",
-    "0.1.11",
+    "0.1.12",
     "https://github.com/CecilyGao/astrbot_plugin_github_dynamics",
 )
 class GitHubDynamicsPlugin(Star):
@@ -417,10 +419,16 @@ class GitHubDynamicsPlugin(Star):
         return (host or "").lower() in GITHUB_HOSTS
 
     @staticmethod
+    def _is_gitee_host(host: str) -> bool:
+        return (host or "").lower() in GITEE_HOSTS
+
+    @staticmethod
     def _api_base_for(host: str) -> str:
         host = (host or DEFAULT_REPO_HOST).lower()
         if host in GITHUB_HOSTS:
             return REST_API_BASE
+        if host in GITEE_HOSTS:
+            return "https://gitee.com/api/v5"
         return f"https://{host}/api/v1"
 
     @staticmethod
@@ -428,6 +436,8 @@ class GitHubDynamicsPlugin(Star):
         host = (host or DEFAULT_REPO_HOST).lower()
         if host in GITHUB_HOSTS:
             return "https://github.com"
+        if host in GITEE_HOSTS:
+            return "https://gitee.com"
         return f"https://{host}"
 
     # ========================= 游标管理 =========================
@@ -567,7 +577,16 @@ class GitHubDynamicsPlugin(Star):
             return time_str
 
     # ========================= GitHub API 请求 =========================
+    def _with_gitee_token(self, url: str) -> str:
+        """Gitee 可选访问令牌：配置后附在查询串里，提高 API 频率上限。"""
+        token = str(self.config.get("gitee_token") or "").strip()
+        if not token or "gitee.com/api/v5" not in url or "access_token=" in url:
+            return url
+        sep = "&" if "?" in url else "?"
+        return f"{url}{sep}access_token={token}"
+
     async def _rest_api_get(self, url: str, quiet_404: bool = False) -> Optional[List[Dict]]:
+        url = self._with_gitee_token(url)
         if "api.github.com" in url:
             if not self._http_session or self._http_session.closed:
                 self._http_session = self._create_http_session()
@@ -594,7 +613,7 @@ class GitHubDynamicsPlugin(Star):
         host, owner, name = self._split_repo_spec(repo)
         if not owner or not name:
             return None
-        url = f"{self._api_base_for(host)}/repos/{owner}/{name}"
+        url = self._with_gitee_token(f"{self._api_base_for(host)}/repos/{owner}/{name}")
         if self._is_github_host(host):
             if not self._http_session or self._http_session.closed:
                 self._http_session = self._create_http_session()
@@ -642,7 +661,7 @@ class GitHubDynamicsPlugin(Star):
         hosts.extend(self._known_hosts)
         seen, result = set(), []
         for host in hosts:
-            if not host or self._is_github_host(host) or host in seen:
+            if not host or self._is_github_host(host) or self._is_gitee_host(host) or host in seen:
                 continue
             seen.add(host)
             result.append(host)
@@ -655,12 +674,20 @@ class GitHubDynamicsPlugin(Star):
             return None
         host, owner, name = self._split_repo_spec(spec)
         if not self._is_github_host(host):
+            # 显式写了 host/owner/repo：先确认站点上确实存在，404 才拒绝（网络异常时保留）
+            if await self._repo_exists(spec) is False:
+                return None
             return spec
         route_key = f"{owner}/{name}".lower()
         # GitHub 永远优先：即使之前路由到过自建实例，也先确认 GitHub 上有没有
         exists = await self._repo_exists(spec)
         if exists is True:
             return spec
+        # GitHub 未命中后先探测 Gitee，再探测自建实例
+        gitee_spec = f"{GITEE_HOST}/{owner}/{name}"
+        if await self._repo_exists(gitee_spec) is True:
+            await self._remember_route(route_key, gitee_spec)
+            return gitee_spec
         candidates = self._configured_hosts()
         cached = self._repo_routes.get(route_key)
         if cached:
@@ -966,7 +993,7 @@ class GitHubDynamicsPlugin(Star):
         url = self._build_repo_api_url(repo, event_type, per_page=1)
         data = await self._rest_api_get(url)
         if data:
-            return await self._build_repo_entry_dict(data[0], event_type)
+            return await self._build_repo_entry_dict(data[0], event_type, repo=repo)
         return None
 
     async def _fetch_new_repo_entries(self, repo: str, event_type: str, last_cursor: str) -> Tuple[List[Dict], str]:
@@ -984,7 +1011,7 @@ class GitHubDynamicsPlugin(Star):
             cursor = self._extract_cursor_from_entry(item, event_type)
             if cursor == last_cursor:
                 break
-            entry = await self._build_repo_entry_dict(item, event_type)
+            entry = await self._build_repo_entry_dict(item, event_type, repo=repo)
             if entry:
                 new_entries.append(entry)
 
@@ -1002,6 +1029,14 @@ class GitHubDynamicsPlugin(Star):
         if not owner or not name:
             raise ValueError(f"Invalid repo: {repo}")
         base = f"{self._api_base_for(host)}/repos/{owner}/{name}"
+        if self._is_gitee_host(host):
+            # Gitee API v5：分页参数是 per_page，issue 排序用 created
+            if event_type == "issues":
+                return f"{base}/issues?state=all&sort=created&direction=desc&per_page={per_page}"
+            elif event_type == "commits":
+                return f"{base}/commits?per_page={per_page}"
+            elif event_type == "releases":
+                return f"{base}/releases?per_page={per_page}"
         if self._is_github_host(host):
             if event_type == "issues":
                 return f"{base}/issues?state=all&sort=created&direction=desc&per_page={per_page}"
@@ -1019,7 +1054,7 @@ class GitHubDynamicsPlugin(Star):
                 return f"{base}/releases?limit={per_page}"
         raise ValueError(f"Unknown event_type: {event_type}")
 
-    async def _build_repo_entry_dict(self, raw: Dict, event_type: str) -> Dict:
+    async def _build_repo_entry_dict(self, raw: Dict, event_type: str, repo: str = "") -> Dict:
         if event_type == "issues":
             is_github = str(raw.get("html_url") or "").startswith("https://github.com/")
             user_obj = raw.get("user") or {}
@@ -1073,9 +1108,13 @@ class GitHubDynamicsPlugin(Star):
             }
         elif event_type == "releases":
             updates = [f"🏷️ 版本 {raw['tag_name']} 发布"]
+            link = raw.get("html_url") or ""
+            if not link and repo:
+                host, owner, name = self._split_repo_spec(repo)
+                link = f"{self._web_base_for(host)}/{owner}/{name}/releases/tag/{raw['tag_name']}"
             return {
                 "title": f"[Release] {raw['tag_name']}: {raw.get('name') or raw['tag_name']}",
-                "link": raw["html_url"],
+                "link": link,
                 "published": self._convert_time(raw.get("published_at") or raw["created_at"]),
                 "content": (raw.get("body") or "")[:200],
                 "updates": updates,
@@ -1727,6 +1766,16 @@ class GitHubDynamicsPlugin(Star):
         self._download_enabled_last = current
         self.download_push_enabled = current
 
+    def _release_web_url(self, repo: str, release: Dict) -> str:
+        link = str(release.get("html_url") or "")
+        if link:
+            return link
+        host, owner, name = self._split_repo_spec(repo)
+        tag = str(release.get("tag_name") or release.get("name") or "")
+        if not owner or not name or not tag:
+            return ""
+        return f"{self._web_base_for(host)}/{owner}/{name}/releases/tag/{tag}"
+
     def _build_download_description(self, repo: str, release: Dict) -> str:
         nl = chr(10)
         tag = str(release.get("tag_name") or release.get("name") or "unknown")
@@ -1770,6 +1819,9 @@ class GitHubDynamicsPlugin(Star):
             logger.error(f"[GitHubDynamics] 创建下载目录失败: {local_dir}: {e}")
             return
         tag = str(release.get("tag_name") or release.get("name") or release_id)
+        release = dict(release)
+        if not release.get("html_url"):
+            release["html_url"] = self._release_web_url(repo, release)
         max_bytes = self._download_max_bytes()
         assets = []
         for raw_asset in release.get("assets") or []:
@@ -1781,6 +1833,16 @@ class GitHubDynamicsPlugin(Star):
             local_name = self._sanitize_filename(f"{release_id}_{name}")
             status = "pending"
             error = ""
+            skip_reason = ""
+            host, _, _ = self._split_repo_spec(repo)
+            if self._is_gitee_host(host) and "/archive/refs/" in str(
+                raw_asset.get("browser_download_url") or ""
+            ):
+                # Gitee 的源码归档链接对匿名请求返回登录/验证页面，无法直接下载，
+                # 改为发送下载地址，避免每次都判定为下载失败。
+                status = "skipped"
+                skip_reason = "linkonly"
+                error = "Gitee 归档下载需要登录验证，改为发送下载地址"
             if size > max_bytes:
                 status = "skipped"
                 error = f"文件大小 {size} 字节超过上限 {max_bytes} 字节"
@@ -1800,6 +1862,7 @@ class GitHubDynamicsPlugin(Star):
                     "next_retry_at": 0,
                     "error": error,
                     "sent": False,
+                    "skip_reason": skip_reason,
                     "display_name": display if status != "skipped" else "",
                     "local_name": local_name if status != "skipped" else "",
                 }
@@ -2217,6 +2280,13 @@ class GitHubDynamicsPlugin(Star):
             self._download_state.pop(session, None)
 
     def _oversized_notice(self, asset: Dict) -> str:
+        name = asset.get("name") or "附件"
+        url = asset.get("browser_url") or asset.get("url") or ""
+        if asset.get("skip_reason") == "linkonly":
+            return (
+                f"📎 {name} 无法自动下载（Gitee 归档需要登录验证）\n"
+                f"🔗 下载地址：{url}"
+            )
         max_mb = max(self._download_max_bytes() // (1024 * 1024), 1)
         size_mb = int(asset.get("size") or 0) / (1024 * 1024)
         name = asset.get("name") or "附件"
@@ -2597,7 +2667,7 @@ class GitHubDynamicsPlugin(Star):
                     continue
                 if items:
                     for item in items[: self.max_entries or 10]:
-                        entry = await self._build_repo_entry_dict(item, ev_type)
+                        entry = await self._build_repo_entry_dict(item, ev_type, repo=sub["repo"])
                         if entry:
                             entries.append(entry)
         else:
@@ -3162,7 +3232,7 @@ class GitHubDynamicsPlugin(Star):
                     continue
                 if items:
                     for item in items[: self.max_entries or 10]:
-                        entry = await self._build_repo_entry_dict(item, ev_type)
+                        entry = await self._build_repo_entry_dict(item, ev_type, repo=repo_part)
                         if entry:
                             all_entries.append(entry)
             if repo_part in self._invalid_repos:
@@ -3200,7 +3270,7 @@ class GitHubDynamicsPlugin(Star):
 
     async def _cmd_help(self, event: AstrMessageEvent):
         help_text = (
-            "📦 GitHub Dynamics 插件 v0.1.11\n"
+            "📦 GitHub Dynamics 插件 v0.1.12\n"
             "命令格式：gh 子命令 [参数]\n\n"
             "可用子命令：\n"
             "👉subscribe 目标（简写 sub）    - 订阅目标\n"
@@ -3218,6 +3288,8 @@ class GitHubDynamicsPlugin(Star):
             "- 自建实例：git.example.com/owner/repo 或 https://git.example.com/owner/repo\n"
             "  （Gitea / Forgejo / Gogs 均可，自动使用 /api/v1 接口）\n"
             "  （站点记录过一次后，只写 owner/repo 即可自动路由）\n"
+            "- Gitee：gitee.com/owner/repo 或 https://gitee.com/owner/repo\n"
+            "  （GitHub 上找不到时自动探测 gitee.com，排在 GitHub 之后、自建实例之前）\n"
             "- 项目：octocat/123 (即组织名/项目编号)\n\n"
             "示例：\n"
             "- gh check CecilyGao\n"
@@ -3225,7 +3297,8 @@ class GitHubDynamicsPlugin(Star):
             "- gh subscribe facebook/react:releases\n"
             "- gh subscribe AstrBotDevs/1\n"
             "- gh subscribe git.gtahub.st/TrustNo1/Darner:releases\n"
-            "\n数据来源：GitHub API（自建实例使用 Gitea 兼容 API）"
+            "- gh subscribe gitee.com/owner/repo:releases\n"
+            "\n数据来源：GitHub / Gitee / 自建 Gitea 兼容 API"
         )
         yield event.plain_result(help_text)
 

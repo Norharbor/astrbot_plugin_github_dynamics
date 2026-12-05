@@ -1,5 +1,17 @@
 # 更新日志
 
+## [0.1.12] - 2026-12-05
+### 新增
+- 支持 Gitee：`gh subscribe` / `gh check` / `gh download` 可直接写 `gitee.com/owner/repo` 或完整地址（`https://gitee.com/owner/repo`）。
+- 自动路由顺序调整为 **GitHub → Gitee → 自建实例**：只写 `owner/repo` 时先查 GitHub，未命中再自动探测 gitee.com，最后才查 `custom_hosts` 等自建实例。
+- 新增可选配置 `gitee_token`：填写 Gitee 私人令牌可提高 API 频率上限；令牌只用于 gitee.com，不会发给 GitHub 或自建实例。
+
+### 修复
+- 显式写 `host/owner/repo`（含 gitee.com）时先探测仓库是否存在，404 直接拒绝，不再写入无效订阅。
+
+### 说明
+- Gitee 的 Release 附件只有源码归档链接，匿名下载会被要求登录验证，因此 Gitee 仓库不会真正下载文件，而是在会话中发送「文件名 + 下载地址」提示；Release 描述照常推送。
+
 ## [0.1.11] - 2026-12-05
 ### 新增
 - `gh subscribe` / `gh check` / `gh download` 支持自动路由：只写 `owner/repo` 时先查 GitHub，找不到再依次在 `custom_hosts` 配置、现有订阅、历史记录里的自建实例中查找，命中后自动补全 host。

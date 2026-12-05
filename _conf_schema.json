@@ -5,6 +5,12 @@
     "default": "",
     "hint": "用于访问私有仓库和组织项目，格式 ghp_xxxxxxxxxxxx，需具有对应仓库/组织的 repo、read:org、user 权限"
   },
+  "gitee_token": {
+    "description": "Gitee Access Token（可选）",
+    "type": "string",
+    "default": "",
+    "hint": "留空即匿名访问（Gitee 匿名调用频率较低）。填写 Gitee 私人令牌可提高 API 频率上限，仅用于 gitee.com，不会发送给 GitHub 或自建实例"
+  },
   "poll_interval": {
     "description": "轮询间隔（秒）",
     "type": "int",
@@ -130,7 +136,7 @@
     "description": "自建实例地址（可选）",
     "type": "list",
     "default": [],
-    "hint": "Gitea / Forgejo / Gogs 等自建实例的站点地址，例如 git.example.com。填入后 gh sub / gh dl 只写 owner/repo 时会自动在这些站点中查找；用完整地址订阅过一次也会自动记住该站点"
+    "hint": "Gitea / Forgejo / Gogs 等自建实例的站点地址，例如 git.example.com。自动路由顺序为 GitHub → Gitee → 这里列出的自建实例；用完整地址订阅过一次也会自动记住该站点"
   },
   "subscriptions": {
     "description": "GitHub 订阅配置列表（可动态添加）",

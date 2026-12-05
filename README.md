@@ -11,6 +11,7 @@
 - 🏢 **组织项目**：监听 GitHub Project V2 的卡片更新（新建、内容变更等）
 - 🔒 **私有仓库支持**：使用 GitHub Personal Access Token 访问私有数据
 - 🌐 **自建实例支持**：Gitea / Forgejo / Gogs 等自建仓库同样支持动态推送与 Releases 下载
+- 🟢 **Gitee 支持**：可直接订阅 gitee.com 仓库；只写 owner/repo 时 GitHub 未命中会自动探测 Gitee
 - 📢 **多会话独立订阅**：每个群聊/私聊可独立管理自己的订阅列表
 - ⬇️ **Releases 下载推送**：仓库有新 Release 时自动下载附件到服务器并推送给订阅会话，支持合并发送与失败提示
 - ⏱️ **增量推送**：基于游标记录，只推送新动态，避免重复
@@ -32,6 +33,7 @@
 | 配置项 | 类型 | 默认值 | 说明 |
 |--------|------|--------|------|
 | `github_token` | string | (空) | **必填**。GitHub Personal Access Token，需具有 `repo`、`read:org`、`user` 权限。 |
+| `gitee_token` | string | (空) | 可选。Gitee 私人令牌，填写后提高 Gitee API 频率上限；只用于 gitee.com，不会发送给 GitHub 或自建实例。 |
 | `poll_interval` | int | 1800 | 轮询间隔（秒），建议不低于 600。 |
 | `pushnow_batch_size` | int | 3 | `gh pushnow` 单条消息最多包含的仓库数，默认 3，超出自动分条发送。 |
 | `max_entries` | int | 3 | 每次推送每个订阅项最多显示的新动态条数，0 为不限制。 |
@@ -73,7 +75,7 @@
 | `gh setdownload`（简写 `gh setdl`） | `gh setdownload 序号` | 开启/关闭当前会话对指定仓库 Releases 的下载推送，序号通过 `gh list` 查看。仅对仓库订阅生效；首次开启以当前最新 Release 为基线，不补历史。 |
 | `gh download`（简写 `gh dl`） | `gh download 仓库` / `gh download 序号` | 仓库形式：立即下载并推送该仓库**最新一条** Release 的附件到当前会话，**无需订阅**（仍受全局 `download_push_enabled` 控制，不会自动订阅或开启下载）；序号形式：强制重新下载并发送当前会话**已订阅**仓库的**最近一条** Release，要求该仓库在订阅列表中且全局开关打开（不要求已开启下载推送）。 |
 
-提示：命令中的 <目标> 可以是用户登录名、仓库名（owner/repo，可加 :issues,commits,releases等）、组织项目（org/number）；自建实例写 host/owner/repo 或完整地址，例如：
+提示：命令中的 <目标> 可以是用户登录名、仓库名（owner/repo，可加 :issues,commits,releases等）、组织项目（org/number）；Gitee 与自建实例写 host/owner/repo 或完整地址，例如：
 
 用户登录名：CecilyGao
 
@@ -103,7 +105,15 @@ gh dl owner/repo
 
 插件会自动改用 `https://<host>/api/v1` 接口；访问自建实例不会携带 GitHub Token，附件下载同样走插件配置的代理。
 
-自动路由顺序：**GitHub 永远优先**（即使该仓库之前被路由到过自建实例，也会先确认 GitHub 上是否存在），找不到再依次查 `custom_hosts` 配置的站点、当前已有订阅里出现过的站点、以及历史上用完整地址订阅过的站点（记在 KV 里，重启不丢）。想固定参与路由的站点，在插件设置 `custom_hosts` 里填上即可。
+Gitee 同样支持，直接写 `gitee.com/owner/repo` 或完整地址即可：
+
+```
+gh subscribe gitee.com/baomidou/mybatis-plus:releases
+gh check https://gitee.com/owner/repo
+gh dl gitee.com/owner/repo
+```
+
+自动路由顺序：**GitHub → Gitee → 自建实例**。只写 `owner/repo` 时先确认 GitHub 上是否存在（永远最高优先级），未命中再探测 `gitee.com`，最后才依次查 `custom_hosts` 配置的站点、当前已有订阅里出现过的站点、以及历史上用完整地址订阅过的站点（记在 KV 里，重启不丢）。想固定参与路由的站点，在插件设置 `custom_hosts` 里填上即可。
 
 ## ⌛ 工作流程
 
@@ -142,6 +152,7 @@ gh dl owner/repo
 - **下载失败**：不做自动重试；立即在该订阅会话单独发送一条失败通知，包含仓库、版本、文件名、失败原因与**下载地址**，可直接复制地址手动下载。通知不受免打扰限制，仍会正常推送。
 - **自动清理**：附件成功发送后立即删除服务器本地文件；退订或关闭下载推送时也会清理对应的待发送文件与状态，避免占用磁盘。
 - **大小限制**：超过 `download_max_file_mb` 的附件不下载，改为在该会话单独发送一条提示（文件名、实际大小、上限）并直接附上 GitHub 下载地址，方便手动获取。
+- **Gitee 说明**：Gitee 的 Release 只提供源码归档链接（`/archive/refs/...`），匿名下载会被要求登录验证，因此 Gitee 仓库不会真正下载文件，而是在会话中发送「📎 文件名 无法自动下载 + 下载地址」提示；Release 描述文本照常推送。
 - **日志**：扫描、登记下载、开始/完成下载、失败提示、合并条数与分批、文件发送与删除都会写入 AstrBot 日志（前缀 `[GitHubDynamics]`），可在 AstrBot 日志页或 `data/logs/astrbot.log` 查看。
 
 ## ‼️ 注意事项
