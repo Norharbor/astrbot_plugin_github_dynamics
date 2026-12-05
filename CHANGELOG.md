@@ -5,6 +5,9 @@
 - 自动识别到的自建实例（例如用 `gh sub host/owner/repo` 或完整地址订阅、或自动路由命中）现在会自动写入插件设置里的 `custom_hosts`，设置页可直接看到并手动删改；之前只记录在插件内部，设置页始终为空。
 - 显式写 `host/owner/repo` 的形式（含 `gh check`、`gh download`）也会记住该站点。
 
+### 优化
+- 消息里的文件大小改为自动识别单位（B / KB / MB / GB），例如「文件大小 121.9 MB 超过上限 200.0 MB」，不再显示原始字节数。
+
 ## [0.1.12] - 2026-12-05
 ### 新增
 - 支持 Gitee：`gh subscribe` / `gh check` / `gh download` 可直接写 `gitee.com/owner/repo` 或完整地址（`https://gitee.com/owner/repo`）。

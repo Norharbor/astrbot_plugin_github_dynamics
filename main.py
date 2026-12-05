@@ -68,6 +68,24 @@ def is_user_allowed(plugin, event: AstrMessageEvent) -> bool:
 def get_session_id(event: AstrMessageEvent) -> str:
     return event.unified_msg_origin
 
+def format_size(num_bytes) -> str:
+    """把字节数格式化成便于阅读的 B/KB/MB/GB/TB。"""
+    try:
+        value = float(num_bytes)
+    except (TypeError, ValueError):
+        return "未知大小"
+    if value < 0:
+        return "未知大小"
+    units = ["B", "KB", "MB", "GB", "TB"]
+    index = 0
+    while value >= 1024 and index < len(units) - 1:
+        value /= 1024.0
+        index += 1
+    if index == 0:
+        return f"{int(value)} B"
+    return f"{value:.1f} {units[index]}"
+
+
 def get_group_id_from_session(session: str) -> str:
     parts = session.split(":", 2)
     if len(parts) >= 3 and parts[1] == "GroupMessage":
@@ -1878,7 +1896,7 @@ class GitHubDynamicsPlugin(Star):
                 error = "Gitee 归档下载需要登录验证，改为发送下载地址"
             if size > max_bytes:
                 status = "skipped"
-                error = f"文件大小 {size} 字节超过上限 {max_bytes} 字节"
+                error = f"文件大小 {format_size(size)} 超过上限 {format_size(max_bytes)}"
                 logger.info(
                     f"[GitHubDynamics] 附件 {name} 过大（{size} 字节），"
                     "不下载，改为发送提示与下载地址"
@@ -2136,7 +2154,7 @@ class GitHubDynamicsPlugin(Star):
         except (TypeError, ValueError):
             declared = 0
         if declared > max_bytes:
-            raise ValueError(f"文件大小 {declared} 字节超过上限 {max_bytes} 字节")
+            raise ValueError(f"文件大小 {format_size(declared)} 超过上限 {format_size(max_bytes)}")
         received = 0
         with open(dest, "wb") as fh:
             async for chunk in resp.content.iter_chunked(256 * 1024):
@@ -2144,7 +2162,7 @@ class GitHubDynamicsPlugin(Star):
                     continue
                 received += len(chunk)
                 if received > max_bytes:
-                    raise ValueError(f"文件超过大小上限 {max_bytes} 字节")
+                    raise ValueError(f"文件超过大小上限 {format_size(max_bytes)}")
                 fh.write(chunk)
         return received
 
@@ -2153,8 +2171,8 @@ class GitHubDynamicsPlugin(Star):
         actual = os.path.getsize(path)
         if expected_size > 0 and abs(actual - expected_size) > max(1, int(expected_size * 0.01)):
             raise ValueError(
-                "文件大小异常：Release 记录 %s 字节，实际下载 %s 字节"
-                % (expected_size, actual)
+                "文件大小异常：Release 记录 %s，实际下载 %s"
+                % (format_size(expected_size), format_size(actual))
             )
         if display_name.lower().endswith(".zip"):
             with open(path, "rb") as fh:
@@ -2320,13 +2338,13 @@ class GitHubDynamicsPlugin(Star):
                 f"📎 {name} 无法自动下载（Gitee 归档需要登录验证）\n"
                 f"🔗 下载地址：{url}"
             )
-        max_mb = max(self._download_max_bytes() // (1024 * 1024), 1)
-        size_mb = int(asset.get("size") or 0) / (1024 * 1024)
+        limit_text = format_size(self._download_max_bytes())
+        size_text = format_size(int(asset.get("size") or 0))
         name = asset.get("name") or "附件"
         url = asset.get("browser_url") or asset.get("url") or ""
         return (
-            f"⚠️ 附件过大未下载：{name}（{size_mb:.1f} MB）"
-            f"超过单附件上限 {max_mb} MB。\n"
+            f"⚠️ 附件过大未下载：{name}（{size_text}）"
+            f"超过单附件上限 {limit_text}。\n"
             f"🔗 下载地址：{url}"
         )
 
