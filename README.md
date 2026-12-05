@@ -10,6 +10,7 @@
 - 📦 **仓库动态**：监听仓库的 Issues、Commits、Releases
 - 🏢 **组织项目**：监听 GitHub Project V2 的卡片更新（新建、内容变更等）
 - 🔒 **私有仓库支持**：使用 GitHub Personal Access Token 访问私有数据
+- 🌐 **自建实例支持**：Gitea / Forgejo / Gogs 等自建仓库同样支持动态推送与 Releases 下载
 - 📢 **多会话独立订阅**：每个群聊/私聊可独立管理自己的订阅列表
 - ⬇️ **Releases 下载推送**：仓库有新 Release 时自动下载附件到服务器并推送给订阅会话，支持合并发送与失败提示
 - ⏱️ **增量推送**：基于游标记录，只推送新动态，避免重复
@@ -72,7 +73,7 @@
 | `gh setdownload`（简写 `gh setdl`） | `gh setdownload 序号` | 开启/关闭当前会话对指定仓库 Releases 的下载推送，序号通过 `gh list` 查看。仅对仓库订阅生效；首次开启以当前最新 Release 为基线，不补历史。 |
 | `gh download`（简写 `gh dl`） | `gh download 仓库` / `gh download 序号` | 仓库形式：立即下载并推送该仓库**最新一条** Release 的附件到当前会话，**无需订阅**（仍受全局 `download_push_enabled` 控制，不会自动订阅或开启下载）；序号形式：强制重新下载并发送当前会话**已订阅**仓库的**最近一条** Release，要求该仓库在订阅列表中且全局开关打开（不要求已开启下载推送）。 |
 
-提示：命令中的 <目标> 可以是用户登录名、仓库名（owner/repo，可加 :issues,commits,releases等）、组织项目（org/number），例如：
+提示：命令中的 <目标> 可以是用户登录名、仓库名（owner/repo，可加 :issues,commits,releases等）、组织项目（org/number）；自建实例写 host/owner/repo 或完整地址，例如：
 
 用户登录名：CecilyGao
 
@@ -87,6 +88,22 @@ gh subscribe CecilyGao/astrbot_plugin_github_dynamics:issues,commits
 gh subscribe facebook/react:releases
 gh subscribe AstrBotDevs/1
 ```
+
+自建实例（Gitea / Forgejo / Gogs）可以写 host/owner/repo 或完整地址；只要站点被记录过一次，之后只写 owner/repo 就会自动路由过去：
+
+```
+gh subscribe git.example.com/owner/repo:releases
+gh check https://git.example.com/owner/repo
+gh download https://git.example.com/owner/repo/releases
+
+# 站点已记录后可以只写仓库
+gh sub owner/repo:releases
+gh dl owner/repo
+```
+
+插件会自动改用 `https://<host>/api/v1` 接口；访问自建实例不会携带 GitHub Token，附件下载同样走插件配置的代理。
+
+自动路由顺序：**GitHub 永远优先**（即使该仓库之前被路由到过自建实例，也会先确认 GitHub 上是否存在），找不到再依次查 `custom_hosts` 配置的站点、当前已有订阅里出现过的站点、以及历史上用完整地址订阅过的站点（记在 KV 里，重启不丢）。想固定参与路由的站点，在插件设置 `custom_hosts` 里填上即可。
 
 ## ⌛ 工作流程
 

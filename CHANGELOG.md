@@ -1,5 +1,23 @@
 # 更新日志
 
+## [0.1.11] - 2026-12-05
+### 新增
+- `gh subscribe` / `gh check` / `gh download` 支持自动路由：只写 `owner/repo` 时先查 GitHub，找不到再依次在 `custom_hosts` 配置、现有订阅、历史记录里的自建实例中查找，命中后自动补全 host。
+- 新增 `custom_hosts` 配置（站点地址列表），用于固定参与自动路由的自建实例。
+- 首次用完整地址（或 host/owner/repo）订阅后，插件会记住该站点，后续只写 `owner/repo` 即可，重启后依然有效。
+- 自动识别为自建实例时，订阅成功提示会标注「（自动识别为自建实例）」。
+- 自动路由始终以 GitHub 为最高优先级：即使某仓库曾被路由到自建实例，也会先确认 GitHub 上是否存在；路由缓存只用于决定自建实例的尝试顺序。
+## [0.1.10] - 2026-12-05
+### 新增
+- 支持 Gitea / Forgejo / Gogs 等自建实例：订阅目标可写 `host/owner/repo` 或完整地址（如 `https://git.example.com/owner/repo/releases`），插件自动改用 `https://<host>/api/v1` 接口。
+- `gh subscribe`、`gh check`、`gh download` 均支持自建实例地址；`gh list` 保留 host 前缀，便于区分不同站点上的同名仓库。
+- `gh subscribe` 前会先探测仓库是否存在，404 时直接提示，不再写入无效订阅。
+
+### 修复
+- 访问自建实例时不再携带 GitHub Token（仅 `api.github.com` 请求带鉴权），避免令牌泄露给第三方服务器。
+- 附件下载会话同样遵循插件 `proxy` 配置，自建实例与 GitHub 的附件下载都能走代理。
+- 自建实例的 Issues 动态不再向 `api.github.com` 查询用户名（原会因此报 404 日志）。
+
 ## [0.1.9] - 2026-12-04
 ### 变更
 - `gh download` 改为两种用法：`gh download owner/repo` 立即下载并推送该仓库最新 Release（不判断是否订阅，但需全局开关）；`gh download <序号>` 重新下载并发送当前会话已订阅仓库的最近一条 Release（判断是否订阅与全局开关）。

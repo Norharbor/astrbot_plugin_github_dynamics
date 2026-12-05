@@ -22,10 +22,18 @@ from astrbot.api.message_components import File
 REST_API_BASE = "https://api.github.com"
 GRAPHQL_API = "https://api.github.com/graphql"
 
+# 自建 GitHub 兼容实例（Gitea / Forgejo / Gogs）支持：
+# 订阅目标可写成 owner/repo、host/owner/repo 或完整 URL；非 GitHub 主机走 https://<host>/api/v1
+DEFAULT_REPO_HOST = "github.com"
+GITHUB_HOSTS = {"github.com", "www.github.com", "api.github.com"}
+EVENT_NAMES = ("issues", "commits", "releases")
+
 KV_LAST_CURSOR_PREFIX = "ghd_cursor_"
 KV_DOWNLOAD_STATE = "ghd_download_state"
 KV_DOWNLOAD_CURSOR_PREFIX = "ghd_dl_cursor_"
 KV_INVALID_REPO_PENDING = "ghd_invalid_repo_pending"
+KV_KNOWN_HOSTS = "ghd_known_hosts"
+KV_REPO_ROUTES = "ghd_repo_routes"
 
 # 免打扰结束检测间隔（秒），以及免打扰结束补发时单条消息的最大字符数
 DND_CHECK_INTERVAL = 30
@@ -69,7 +77,7 @@ def get_group_id_from_session(session: str) -> str:
     "astrbot_plugin_github_dynamics",
     "CecilyGao",
     "通过 GitHub API 监听用户动态、仓库(Issues/Commits/Releases)及组织项目动态，支持私有仓库，多会话独立订阅与定时推送",
-    "0.1.9",
+    "0.1.11",
     "https://github.com/CecilyGao/astrbot_plugin_github_dynamics",
 )
 class GitHubDynamicsPlugin(Star):
@@ -110,9 +118,13 @@ class GitHubDynamicsPlugin(Star):
         self._download_task: Optional[asyncio.Task] = None
         self._download_session: Optional[aiohttp.ClientSession] = None
         self._download_lock = asyncio.Lock()
+        # 自建实例（Gitea 等）专用会话：不携带 GitHub Token
+        self._custom_session: Optional[aiohttp.ClientSession] = None
         self._invalid_repos: set = set()
         # 免打扰期间积压的仓库失效通知（结束后统一发送）
         self._invalid_repo_pending: List[Dict[str, Any]] = []
+        self._known_hosts: List[str] = []
+        self._repo_routes: Dict[str, str] = {}
 
         self._load_subscriptions_from_config()
 
@@ -309,7 +321,7 @@ class GitHubDynamicsPlugin(Star):
         self.config.save_config()
 
     # ========================= HTTP 会话 =========================
-    def _create_http_session(self) -> aiohttp.ClientSession:
+    def _create_http_session(self, with_token: bool = True) -> aiohttp.ClientSession:
         """创建访问 GitHub 的 HTTP 会话。
 
         关键点：必须启用 ``trust_env``。AstrBot 在「系统设置 → 网络设置」中配置
@@ -321,11 +333,12 @@ class GitHubDynamicsPlugin(Star):
         另外，插件配置里也可以单独填写 ``proxy``（如 http://127.0.0.1:7890），
         其优先级高于环境变量，便于在系统级代理之外为 GitHub 单独指定。
         """
+        headers = {"Accept": "application/vnd.github.v3+json"}
+        if with_token and self.github_token:
+            # GitHub Token 只发送给 api.github.com，绝不下发给自建实例，避免泄露
+            headers["Authorization"] = f"token {self.github_token}"
         kwargs: Dict[str, Any] = {
-            "headers": {
-                "Authorization": f"token {self.github_token}",
-                "Accept": "application/vnd.github.v3+json",
-            },
+            "headers": headers,
             "timeout": aiohttp.ClientTimeout(total=30),
             # 读取系统网络设置注入的 http_proxy / https_proxy 环境变量
             "trust_env": True,
@@ -338,6 +351,84 @@ class GitHubDynamicsPlugin(Star):
                 "[GitHubDynamics] 未单独配置代理，将自动使用系统网络设置中的代理（若已开启）"
             )
         return aiohttp.ClientSession(**kwargs)
+
+    def _get_custom_session(self) -> aiohttp.ClientSession:
+        """访问自建实例（Gitea/Gogs/Forgejo）的会话：绝不携带 GitHub Token。"""
+        if self._custom_session is None or self._custom_session.closed:
+            self._custom_session = self._create_http_session(with_token=False)
+        return self._custom_session
+
+    # ========================= 仓库地址解析（GitHub / 自建 Gitea） =========================
+    @staticmethod
+    def _strip_events_suffix(text: str) -> Tuple[str, str]:
+        """拆分 ``目标:events`` 后缀，避免把 ``https://`` 或端口误当成事件。"""
+        head, sep, tail = (text or "").rpartition(":")
+        if sep and tail:
+            names = [p.strip().lower() for p in tail.split(",") if p.strip()]
+            if names and all(n in EVENT_NAMES for n in names):
+                return head.strip(), tail.strip()
+        return (text or "").strip(), ""
+
+    @staticmethod
+    def _normalize_repo_spec(text: str) -> str:
+        """把用户输入规范化为仓库标识。
+
+        支持 ``owner/repo``、``host/owner/repo``、``https://host/owner/repo/releases``
+        等形式，并去掉 ``.git`` 与 ``/releases``、``/issues``、``/commits`` 等页面后缀。
+        GitHub 保持 ``owner/repo`` 不变，自建实例返回 ``host/owner/repo``。
+        """
+        s = (text or "").strip()
+        if not s:
+            return ""
+        if "://" in s:
+            s = s.split("://", 1)[1]
+        s = s.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+        low = s.lower()
+        for suffix in ("/-/releases", "/-/issues", "/-/commits", "/releases", "/issues", "/commits"):
+            if low.endswith(suffix):
+                s = s[: -len(suffix)]
+                low = s.lower()
+        if low.endswith(".git"):
+            s = s[:-4]
+        parts = [p for p in s.split("/") if p]
+        if len(parts) >= 3:
+            host = parts[0].lower()
+            if host in GITHUB_HOSTS:
+                return f"{parts[1]}/{parts[2]}"
+            if "." in host or ":" in host or host == "localhost":
+                return f"{host}/{parts[1]}/{parts[2]}"
+            return ""
+        if len(parts) == 2:
+            return f"{parts[0]}/{parts[1]}"
+        return ""
+
+    @staticmethod
+    def _split_repo_spec(spec: str) -> Tuple[str, str, str]:
+        """把 ``host/owner/repo`` 或 ``owner/repo`` 拆成 (host, owner, repo)。"""
+        parts = [p for p in str(spec or "").strip().split("/") if p]
+        if len(parts) >= 3:
+            return parts[0].lower(), parts[1], parts[2]
+        if len(parts) == 2:
+            return DEFAULT_REPO_HOST, parts[0], parts[1]
+        return DEFAULT_REPO_HOST, "", ""
+
+    @staticmethod
+    def _is_github_host(host: str) -> bool:
+        return (host or "").lower() in GITHUB_HOSTS
+
+    @staticmethod
+    def _api_base_for(host: str) -> str:
+        host = (host or DEFAULT_REPO_HOST).lower()
+        if host in GITHUB_HOSTS:
+            return REST_API_BASE
+        return f"https://{host}/api/v1"
+
+    @staticmethod
+    def _web_base_for(host: str) -> str:
+        host = (host or DEFAULT_REPO_HOST).lower()
+        if host in GITHUB_HOSTS:
+            return "https://github.com"
+        return f"https://{host}"
 
     # ========================= 游标管理 =========================
     def _get_cursor_key(self, session: str, sub: Dict, event_type: str = None) -> str:
@@ -395,6 +486,7 @@ class GitHubDynamicsPlugin(Star):
             await self._purge_pending_downloads()
         self._gc_download_files()
         self._download_enabled_last = self._download_enabled_global()
+        await self._load_known_hosts()
         await self._ensure_all_cursors()
         await self._load_invalid_repo_pending()
         self._poll_task = asyncio.create_task(self._poll_loop())
@@ -448,6 +540,8 @@ class GitHubDynamicsPlugin(Star):
             await self._http_session.close()
         if self._download_session and not self._download_session.closed:
             await self._download_session.close()
+        if self._custom_session and not self._custom_session.closed:
+            await self._custom_session.close()
         logger.info("[GitHubDynamics] 插件已卸载")
 
     # ========================= 辅助函数 =========================
@@ -474,10 +568,14 @@ class GitHubDynamicsPlugin(Star):
 
     # ========================= GitHub API 请求 =========================
     async def _rest_api_get(self, url: str, quiet_404: bool = False) -> Optional[List[Dict]]:
-        if not self._http_session or self._http_session.closed:
-            self._http_session = self._create_http_session()
+        if "api.github.com" in url:
+            if not self._http_session or self._http_session.closed:
+                self._http_session = self._create_http_session()
+            session = self._http_session
+        else:
+            session = self._get_custom_session()
         try:
-            async with self._http_session.get(url) as resp:
+            async with session.get(url) as resp:
                 if resp.status == 404:
                     if not quiet_404:
                         logger.warning(f"[GitHubDynamics] API 404: {url}")
@@ -493,10 +591,18 @@ class GitHubDynamicsPlugin(Star):
 
     async def _repo_exists(self, repo: str) -> Optional[bool]:
         """探测仓库是否可访问：True 存在、False 明确 404、None 网络等未知错误。"""
-        if not self._http_session or self._http_session.closed:
-            self._http_session = self._create_http_session()
+        host, owner, name = self._split_repo_spec(repo)
+        if not owner or not name:
+            return None
+        url = f"{self._api_base_for(host)}/repos/{owner}/{name}"
+        if self._is_github_host(host):
+            if not self._http_session or self._http_session.closed:
+                self._http_session = self._create_http_session()
+            session = self._http_session
+        else:
+            session = self._get_custom_session()
         try:
-            async with self._http_session.get(f"{REST_API_BASE}/repos/{repo}") as resp:
+            async with session.get(url) as resp:
                 if resp.status == 404:
                     return False
                 if resp.status == 200:
@@ -504,6 +610,130 @@ class GitHubDynamicsPlugin(Star):
                 return None
         except Exception:
             return None
+
+    @staticmethod
+    def _normalize_host(text: str) -> str:
+        """把配置项里的站点地址规范化为 host[:port]。"""
+        s = (text or "").strip()
+        if not s:
+            return ""
+        if "://" in s:
+            s = s.split("://", 1)[1]
+        s = s.split("/", 1)[0].split("?", 1)[0].strip().lower()
+        if "." in s or ":" in s or s == "localhost":
+            return s
+        return ""
+
+    def _configured_hosts(self) -> List[str]:
+        """参与自动路由的自建站点：配置项 + 现有订阅 + 历史记录。"""
+        raw = self.config.get("custom_hosts") or []
+        if isinstance(raw, str):
+            raw = [raw]
+        hosts: List[str] = []
+        if isinstance(raw, list):
+            hosts.extend(self._normalize_host(str(item)) for item in raw)
+        for items in self.subscriptions.values():
+            for sub in items:
+                if sub.get("type") != "repo":
+                    continue
+                host, _, _ = self._split_repo_spec(sub.get("repo", ""))
+                if host and not self._is_github_host(host):
+                    hosts.append(host)
+        hosts.extend(self._known_hosts)
+        seen, result = set(), []
+        for host in hosts:
+            if not host or self._is_github_host(host) or host in seen:
+                continue
+            seen.add(host)
+            result.append(host)
+        return result
+
+    async def _resolve_repo_spec(self, spec: str) -> Optional[str]:
+        """只写 owner/repo 时自动路由：GitHub 优先，其次已记录的自建实例。"""
+        spec = self._normalize_repo_spec(spec)
+        if not spec:
+            return None
+        host, owner, name = self._split_repo_spec(spec)
+        if not self._is_github_host(host):
+            return spec
+        route_key = f"{owner}/{name}".lower()
+        # GitHub 永远优先：即使之前路由到过自建实例，也先确认 GitHub 上有没有
+        exists = await self._repo_exists(spec)
+        if exists is True:
+            return spec
+        candidates = self._configured_hosts()
+        cached = self._repo_routes.get(route_key)
+        if cached:
+            cached_host, _, _ = self._split_repo_spec(cached)
+            if cached_host in candidates:
+                candidates.remove(cached_host)
+                candidates.insert(0, cached_host)
+        for candidate_host in candidates:
+            candidate = f"{candidate_host}/{owner}/{name}"
+            result = await self._repo_exists(candidate)
+            if result is None:
+                # 代理偶发抖动，重试一次再判断
+                await asyncio.sleep(0.3)
+                result = await self._repo_exists(candidate)
+            if result is True:
+                await self._remember_host(candidate_host)
+                await self._remember_route(route_key, candidate)
+                logger.info(f"[GitHubDynamics] 自动路由 {owner}/{name} -> {candidate}")
+                return candidate
+        # GitHub 明确 404 且自建实例都没有 -> 找不到；网络异常时保留 GitHub 结果，避免误判
+        return spec if exists is None else None
+
+    async def _remember_host(self, host: str):
+        host = self._normalize_host(host)
+        if not host or self._is_github_host(host) or host in self._known_hosts:
+            return
+        self._known_hosts.append(host)
+        self._known_hosts = self._known_hosts[-20:]
+        try:
+            await self.put_kv_data(KV_KNOWN_HOSTS, self._known_hosts)
+        except Exception as e:
+            logger.error(f"[GitHubDynamics] 保存自建站点记录失败: {e}")
+
+    async def _remember_route(self, route_key: str, spec: str):
+        if not route_key or not spec:
+            return
+        if self._repo_routes.get(route_key) == spec:
+            return
+        self._repo_routes[route_key] = spec
+        if len(self._repo_routes) > 200:
+            for key in list(self._repo_routes)[:-200]:
+                self._repo_routes.pop(key, None)
+        try:
+            await self.put_kv_data(KV_REPO_ROUTES, self._repo_routes)
+        except Exception as e:
+            logger.error(f"[GitHubDynamics] 保存仓库路由记录失败: {e}")
+
+    async def _load_known_hosts(self):
+        try:
+            raw = await self.get_kv_data(KV_KNOWN_HOSTS, [])
+        except Exception as e:
+            logger.error(f"[GitHubDynamics] 读取自建站点记录失败: {e}")
+            raw = []
+        hosts: List[str] = []
+        if isinstance(raw, list):
+            for item in raw:
+                host = self._normalize_host(str(item))
+                if host and host not in hosts:
+                    hosts.append(host)
+        self._known_hosts = hosts[-20:]
+        try:
+            raw_routes = await self.get_kv_data(KV_REPO_ROUTES, {})
+        except Exception as e:
+            logger.error(f"[GitHubDynamics] 读取仓库路由记录失败: {e}")
+            raw_routes = {}
+        routes: Dict[str, str] = {}
+        if isinstance(raw_routes, dict):
+            for key, value in raw_routes.items():
+                key_s = str(key or "").strip().lower()
+                value_s = self._normalize_repo_spec(str(value or ""))
+                if key_s and value_s:
+                    routes[key_s] = value_s
+        self._repo_routes = routes
 
     async def _handle_invalid_repo(self, repo: str):
         """仓库 404：取消所有会话对它的订阅、清理下载状态，并各通知一次。"""
@@ -768,21 +998,34 @@ class GitHubDynamicsPlugin(Star):
         return new_entries, last_cursor
 
     def _build_repo_api_url(self, repo: str, event_type: str, per_page: int = 30) -> str:
-        base = f"{REST_API_BASE}/repos/{repo}"
-        if event_type == "issues":
-            return f"{base}/issues?state=all&sort=created&direction=desc&per_page={per_page}"
-        elif event_type == "commits":
-            return f"{base}/commits?per_page={per_page}"
-        elif event_type == "releases":
-            return f"{base}/releases?per_page={per_page}"
+        host, owner, name = self._split_repo_spec(repo)
+        if not owner or not name:
+            raise ValueError(f"Invalid repo: {repo}")
+        base = f"{self._api_base_for(host)}/repos/{owner}/{name}"
+        if self._is_github_host(host):
+            if event_type == "issues":
+                return f"{base}/issues?state=all&sort=created&direction=desc&per_page={per_page}"
+            elif event_type == "commits":
+                return f"{base}/commits?per_page={per_page}"
+            elif event_type == "releases":
+                return f"{base}/releases?per_page={per_page}"
+        else:
+            # Gitea / Forgejo：分页参数是 limit，issue 排序用 newest
+            if event_type == "issues":
+                return f"{base}/issues?state=all&sort=newest&limit={per_page}"
+            elif event_type == "commits":
+                return f"{base}/commits?limit={per_page}"
+            elif event_type == "releases":
+                return f"{base}/releases?limit={per_page}"
         raise ValueError(f"Unknown event_type: {event_type}")
 
     async def _build_repo_entry_dict(self, raw: Dict, event_type: str) -> Dict:
         if event_type == "issues":
+            is_github = str(raw.get("html_url") or "").startswith("https://github.com/")
             user_obj = raw.get("user") or {}
             login, _ = self._extract_login_name_from_user(user_obj)
             if login:
-                name = await self._fetch_user_name(login)
+                name = await self._fetch_user_name(login) if is_github else None
                 author_display = self._format_user_display_by_login(login, name)
             else:
                 author_display = ""
@@ -792,7 +1035,7 @@ class GitHubDynamicsPlugin(Star):
             for u in assignees_raw:
                 ulogin, _ = self._extract_login_name_from_user(u)
                 if ulogin:
-                    uname = await self._fetch_user_name(ulogin)
+                    uname = await self._fetch_user_name(ulogin) if is_github else None
                     assignees_display.append(self._format_user_display_by_login(ulogin, uname))
             updates = [f"📝 创建于 {self._convert_time(raw['created_at'])}"]
             if raw.get("state") == "closed":
@@ -1354,7 +1597,7 @@ class GitHubDynamicsPlugin(Star):
     async def _init_download_cursor(self, session: str, repo: str):
         try:
             releases = await self._rest_api_get(
-                f"{REST_API_BASE}/repos/{repo}/releases?per_page=1"
+                self._build_repo_api_url(repo, "releases", per_page=1)
             )
             cursor = str(releases[0].get("id", "")) if releases else "__EMPTY__"
             if not cursor:
@@ -1725,14 +1968,17 @@ class GitHubDynamicsPlugin(Star):
         if not self._http_session or self._http_session.closed:
             self._http_session = self._create_http_session()
         if self._download_session is None or self._download_session.closed:
-            self._download_session = aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=180),
-                trust_env=True,
-            )
+            dl_kwargs: Dict[str, Any] = {
+                "timeout": aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=180),
+                "trust_env": True,
+            }
+            if self.proxy:
+                dl_kwargs["proxy"] = self.proxy
+            self._download_session = aiohttp.ClientSession(**dl_kwargs)
         api_url = asset.get("url") or ""
         browser_url = asset.get("browser_url") or ""
         errors: List[str] = []
-        if api_url:
+        if api_url and "api.github.com" in api_url:
             # GitHub API 只有在 Accept=application/octet-stream 时才返回 302 文件地址；
             # 默认的 application/vnd.github+json 会返回 200 + 资产元数据 JSON，
             # 若把 200 直接落盘就会得到 1~2 KB 的假文件。
@@ -1879,7 +2125,7 @@ class GitHubDynamicsPlugin(Star):
         if repo in self._invalid_repos:
             return
         releases = await self._rest_api_get(
-            f"{REST_API_BASE}/repos/{repo}/releases?per_page={MAX_SCAN_ENTRIES}",
+            self._build_repo_api_url(repo, "releases", per_page=MAX_SCAN_ENTRIES),
             quiet_404=True,
         )
         if releases is None:
@@ -2467,19 +2713,19 @@ class GitHubDynamicsPlugin(Star):
         sub = None
         display = ""
 
+        repo_target, events_part = self._strip_events_suffix(target)
+        repo_spec = ""
+        if "/" in repo_target and not RE_PROJECT_ITEM.match(target):
+            repo_spec = self._normalize_repo_spec(repo_target)
+
         if RE_PROJECT_ITEM.match(target):
             match = RE_PROJECT_ITEM.match(target)
             org, num = match.group(1), int(match.group(2))
             sub = {"type": "project", "org": org, "number": num}
             display = f"项目 {org}/{num}"
-        elif "/" in target:
-            repo_part = target
-            events_part = "commits"
-            if ":" in target:
-                repo_part, events_part = target.split(":", 1)
-            if not RE_REPO.match(repo_part):
-                yield event.plain_result("❌ 仓库格式不正确，应为 owner/repo")
-                return
+        elif repo_spec:
+            if not events_part:
+                events_part = "commits"
             event_list = [e.strip().lower() for e in events_part.split(",") if e.strip()]
             events = {"issues": False, "commits": False, "releases": False}
             for e in event_list:
@@ -2490,8 +2736,19 @@ class GitHubDynamicsPlugin(Star):
                     return
             if not any(events.values()):
                 events["commits"] = True
-            sub = {"type": "repo", "repo": repo_part, "events": [e for e, enabled in events.items() if enabled]}
-            display = f"仓库 {repo_part} 的 {', '.join(sub['events'])}"
+            resolved = await self._resolve_repo_spec(repo_spec)
+            if not resolved:
+                yield event.plain_result(
+                    f"❌ 找不到仓库 {repo_spec}：GitHub 上不存在，已记录的自建实例也没有它。\n"
+                    "自建实例可写 host/owner/repo 或完整地址，也可在插件配置 custom_hosts 中填入站点地址"
+                )
+                return
+            auto_routed = resolved != repo_spec
+            repo_spec = resolved
+            sub = {"type": "repo", "repo": repo_spec, "events": [e for e, enabled in events.items() if enabled]}
+            display = f"仓库 {repo_spec} 的 {', '.join(sub['events'])}"
+            if auto_routed:
+                display += "（自动识别为自建实例）"
         else:
             if not RE_USER.match(target):
                 yield event.plain_result("❌ 用户名格式不正确")
@@ -2509,6 +2766,9 @@ class GitHubDynamicsPlugin(Star):
         self.subscriptions[session].append(sub)
         if sub.get("type") == "repo":
             self._invalid_repos.discard(sub["repo"])
+            host, _, _ = self._split_repo_spec(sub["repo"])
+            if not self._is_github_host(host):
+                await self._remember_host(host)
         self._sync_subscriptions_to_config()
         await self._init_subscription_cursor(session, sub)
         yield event.plain_result(f"✅ 已成功订阅：{display}")
@@ -2565,10 +2825,12 @@ class GitHubDynamicsPlugin(Star):
                 yield result
             return
 
-        repo_part = target.split(":", 1)[0].strip()
-        if not RE_REPO.match(repo_part):
+        repo_target, _ = self._strip_events_suffix(target)
+        repo_part = self._normalize_repo_spec(repo_target)
+        if not repo_part:
             yield event.plain_result(
-                "❌ 仓库格式不正确，应为 owner/repo（下载推送只支持仓库）"
+                "❌ 仓库格式不正确，应为 owner/repo；"
+                "自建实例可写 host/owner/repo 或完整地址（下载推送只支持仓库）"
             )
             return
         if not self._download_enabled_global():
@@ -2576,6 +2838,13 @@ class GitHubDynamicsPlugin(Star):
                 "❌ 全局下载推送开关未启用，请先在插件设置中开启 download_push_enabled"
             )
             return
+        resolved = await self._resolve_repo_spec(repo_part)
+        if not resolved:
+            yield event.plain_result(
+                f"❌ 找不到仓库 {repo_part}：GitHub 上不存在，已记录的自建实例也没有它"
+            )
+            return
+        repo_part = resolved
         yield event.plain_result(f"⬇️ 正在下载 {repo_part} 的 releases…")
         async for result in self._manual_push_release(event, repo_part):
             yield result
@@ -2859,14 +3128,17 @@ class GitHubDynamicsPlugin(Star):
                 await self._send_message_with_mentions(session, f"🔍 项目 {org}/{num} 暂无最近动态。")
             return
 
-        if "/" in target:
-            repo_part = target
-            events_part = "commits"
-            if ":" in target:
-                repo_part, events_part = target.split(":", 1)
-            if not RE_REPO.match(repo_part):
-                yield event.plain_result("❌ 仓库格式不正确，应为 owner/repo")
+        check_target, check_events = self._strip_events_suffix(target)
+        check_repo = self._normalize_repo_spec(check_target) if "/" in check_target else ""
+        if check_repo:
+            resolved = await self._resolve_repo_spec(check_repo)
+            if not resolved:
+                yield event.plain_result(
+                    f"❌ 找不到仓库 {check_repo}：GitHub 上不存在，已记录的自建实例也没有它"
+                )
                 return
+            repo_part = resolved
+            events_part = check_events or "commits"
             event_list = [e.strip().lower() for e in events_part.split(",") if e.strip()]
             events = {"issues": False, "commits": False, "releases": False}
             for e in event_list:
@@ -2928,7 +3200,7 @@ class GitHubDynamicsPlugin(Star):
 
     async def _cmd_help(self, event: AstrMessageEvent):
         help_text = (
-            "📦 GitHub Dynamics 插件 v0.1.9\n"
+            "📦 GitHub Dynamics 插件 v0.1.11\n"
             "命令格式：gh 子命令 [参数]\n\n"
             "可用子命令：\n"
             "👉subscribe 目标（简写 sub）    - 订阅目标\n"
@@ -2943,13 +3215,17 @@ class GitHubDynamicsPlugin(Star):
             "目标格式：\n"
             "- 用户：CecilyGao\n"
             "- 仓库：octocat/Hello-World[:events]   (events可选 issues,commits,releases，默认 commits，多选用逗号分隔)\n"
+            "- 自建实例：git.example.com/owner/repo 或 https://git.example.com/owner/repo\n"
+            "  （Gitea / Forgejo / Gogs 均可，自动使用 /api/v1 接口）\n"
+            "  （站点记录过一次后，只写 owner/repo 即可自动路由）\n"
             "- 项目：octocat/123 (即组织名/项目编号)\n\n"
             "示例：\n"
             "- gh check CecilyGao\n"
             "- gh subscribe CecilyGao/astrbot_plugin_github_dynamics:issues,commits\n"
             "- gh subscribe facebook/react:releases\n"
             "- gh subscribe AstrBotDevs/1\n"
-            "\n数据来源：GitHub API"
+            "- gh subscribe git.gtahub.st/TrustNo1/Darner:releases\n"
+            "\n数据来源：GitHub API（自建实例使用 Gitea 兼容 API）"
         )
         yield event.plain_result(help_text)
 

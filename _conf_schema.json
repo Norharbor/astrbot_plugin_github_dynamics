@@ -126,6 +126,12 @@
     "default": "",
     "hint": "留空则自动使用 AstrBot「系统设置 → 网络设置」中配置的代理（会写入 http_proxy/https_proxy 环境变量并生效）；如需为 GitHub 单独指定代理，可填写 http://127.0.0.1:7890"
   },
+  "custom_hosts": {
+    "description": "自建实例地址（可选）",
+    "type": "list",
+    "default": [],
+    "hint": "Gitea / Forgejo / Gogs 等自建实例的站点地址，例如 git.example.com。填入后 gh sub / gh dl 只写 owner/repo 时会自动在这些站点中查找；用完整地址订阅过一次也会自动记住该站点"
+  },
   "subscriptions": {
     "description": "GitHub 订阅配置列表（可动态添加）",
     "hint": "通过命令 gh subscribe 动态添加/删除，也可手动编辑。支持群聊独立订阅。",
@@ -175,7 +181,7 @@
           "repo_id": {
             "type": "string",
             "description": "仓库名",
-            "hint": "格式：owner/repo 例如：CecilyGao/astrbot_plugin_github_dynamics",
+            "hint": "格式：owner/repo，例如 CecilyGao/astrbot_plugin_github_dynamics；自建实例写 host/owner/repo，例如 git.example.com/owner/repo",
             "default": ""
           },
           "issues_enabled": {
