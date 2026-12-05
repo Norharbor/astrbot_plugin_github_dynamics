@@ -515,6 +515,9 @@ class GitHubDynamicsPlugin(Star):
         self._gc_download_files()
         self._download_enabled_last = self._download_enabled_global()
         await self._load_known_hosts()
+        # 把历史上记录过的自建实例同步进插件设置，方便在配置页查看和修改
+        for known_host in list(self._known_hosts):
+            await self._persist_host_to_config(known_host)
         await self._ensure_all_cursors()
         await self._load_invalid_repo_pending()
         self._poll_task = asyncio.create_task(self._poll_loop())
