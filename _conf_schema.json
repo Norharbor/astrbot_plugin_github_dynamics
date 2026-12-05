@@ -136,7 +136,7 @@
     "description": "自建实例地址（可选）",
     "type": "list",
     "default": [],
-    "hint": "Gitea / Forgejo / Gogs 等自建实例的站点地址，例如 git.example.com。自动路由顺序为 GitHub → Gitee → 这里列出的自建实例；用完整地址订阅过一次也会自动记住该站点"
+    "hint": "Gitea / Forgejo / Gogs 等自建实例的站点地址，例如 git.example.com。自动路由顺序为 GitHub → Gitee → 这里列出的自建实例；用完整地址订阅过一次会自动记住该站点，并自动写入这里"
   },
   "subscriptions": {
     "description": "GitHub 订阅配置列表（可动态添加）",

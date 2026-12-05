@@ -1,5 +1,10 @@
 # 更新日志
 
+## [0.1.13] - 2026-12-05
+### 修复
+- 自动识别到的自建实例（例如用 `gh sub host/owner/repo` 或完整地址订阅、或自动路由命中）现在会自动写入插件设置里的 `custom_hosts`，设置页可直接看到并手动删改；之前只记录在插件内部，设置页始终为空。
+- 显式写 `host/owner/repo` 的形式（含 `gh check`、`gh download`）也会记住该站点。
+
 ## [0.1.12] - 2026-12-05
 ### 新增
 - 支持 Gitee：`gh subscribe` / `gh check` / `gh download` 可直接写 `gitee.com/owner/repo` 或完整地址（`https://gitee.com/owner/repo`）。

@@ -79,7 +79,7 @@ def get_group_id_from_session(session: str) -> str:
     "astrbot_plugin_github_dynamics",
     "CecilyGao",
     "通过 GitHub API 监听用户动态、仓库(Issues/Commits/Releases)及组织项目动态，支持私有仓库，多会话独立订阅与定时推送",
-    "0.1.12",
+    "0.1.13",
     "https://github.com/CecilyGao/astrbot_plugin_github_dynamics",
 )
 class GitHubDynamicsPlugin(Star):
@@ -677,6 +677,7 @@ class GitHubDynamicsPlugin(Star):
             # 显式写了 host/owner/repo：先确认站点上确实存在，404 才拒绝（网络异常时保留）
             if await self._repo_exists(spec) is False:
                 return None
+            await self._remember_host(host)
             return spec
         route_key = f"{owner}/{name}".lower()
         # GitHub 永远优先：即使之前路由到过自建实例，也先确认 GitHub 上有没有
@@ -718,14 +719,40 @@ class GitHubDynamicsPlugin(Star):
 
     async def _remember_host(self, host: str):
         host = self._normalize_host(host)
-        if not host or self._is_github_host(host) or host in self._known_hosts:
+        if not host or self._is_github_host(host) or self._is_gitee_host(host):
             return
-        self._known_hosts.append(host)
-        self._known_hosts = self._known_hosts[-20:]
+        if host not in self._known_hosts:
+            self._known_hosts.append(host)
+            self._known_hosts = self._known_hosts[-20:]
+            try:
+                await self.put_kv_data(KV_KNOWN_HOSTS, self._known_hosts)
+            except Exception as e:
+                logger.error(f"[GitHubDynamics] 保存自建站点记录失败: {e}")
+        await self._persist_host_to_config(host)
+
+    async def _persist_host_to_config(self, host: str):
+        """把识别到的自建实例写进 custom_hosts，方便在插件设置里查看和修改。"""
+        host = self._normalize_host(host)
+        if not host or self._is_github_host(host) or self._is_gitee_host(host):
+            return
+        raw = self.config.get("custom_hosts") or []
+        if isinstance(raw, str):
+            raw = [raw]
+        hosts: List[str] = []
+        if isinstance(raw, list):
+            for item in raw:
+                value = self._normalize_host(str(item))
+                if value and value not in hosts:
+                    hosts.append(value)
+        if host in hosts:
+            return
+        hosts.append(host)
+        self.config["custom_hosts"] = hosts
         try:
-            await self.put_kv_data(KV_KNOWN_HOSTS, self._known_hosts)
+            self.config.save_config()
+            logger.info(f"[GitHubDynamics] 已把自建实例 {host} 写入设置 custom_hosts")
         except Exception as e:
-            logger.error(f"[GitHubDynamics] 保存自建站点记录失败: {e}")
+            logger.error(f"[GitHubDynamics] 保存 custom_hosts 失败: {e}")
 
     async def _remember_route(self, route_key: str, spec: str):
         if not route_key or not spec:
@@ -3276,7 +3303,7 @@ class GitHubDynamicsPlugin(Star):
 
     async def _cmd_help(self, event: AstrMessageEvent):
         help_text = (
-            "📦 GitHub Dynamics 插件 v0.1.12\n"
+            "📦 GitHub Dynamics 插件 v0.1.13\n"
             "命令格式：gh 子命令 [参数]\n\n"
             "可用子命令：\n"
             "👉subscribe 目标（简写 sub）    - 订阅目标\n"

@@ -113,7 +113,7 @@ gh check https://gitee.com/owner/repo
 gh dl gitee.com/owner/repo
 ```
 
-自动路由顺序：**GitHub → Gitee → 自建实例**。只写 `owner/repo` 时先确认 GitHub 上是否存在（永远最高优先级），未命中再探测 `gitee.com`，最后才依次查 `custom_hosts` 配置的站点、当前已有订阅里出现过的站点、以及历史上用完整地址订阅过的站点（记在 KV 里，重启不丢）。想固定参与路由的站点，在插件设置 `custom_hosts` 里填上即可。
+自动路由顺序：**GitHub → Gitee → 自建实例**。只写 `owner/repo` 时先确认 GitHub 上是否存在（永远最高优先级），未命中再探测 `gitee.com`，最后才依次查 `custom_hosts` 配置的站点、当前已有订阅里出现过的站点、以及历史上用完整地址订阅过的站点（记在 KV 里，重启不丢）。用完整地址订阅、或自动路由命中自建实例后，插件会自动把该站点写进插件设置的 `custom_hosts`，设置页里能直接看到，也可以手动增删；想固定参与路由的站点同样在这里填。
 
 ## ⌛ 工作流程
 
