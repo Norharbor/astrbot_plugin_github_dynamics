@@ -25,6 +25,7 @@ GRAPHQL_API = "https://api.github.com/graphql"
 KV_LAST_CURSOR_PREFIX = "ghd_cursor_"
 KV_DOWNLOAD_STATE = "ghd_download_state"
 KV_DOWNLOAD_CURSOR_PREFIX = "ghd_dl_cursor_"
+KV_INVALID_REPO_PENDING = "ghd_invalid_repo_pending"
 
 # 免打扰结束检测间隔（秒），以及免打扰结束补发时单条消息的最大字符数
 DND_CHECK_INTERVAL = 30
@@ -110,6 +111,8 @@ class GitHubDynamicsPlugin(Star):
         self._download_session: Optional[aiohttp.ClientSession] = None
         self._download_lock = asyncio.Lock()
         self._invalid_repos: set = set()
+        # 免打扰期间积压的仓库失效通知（结束后统一发送）
+        self._invalid_repo_pending: List[Dict[str, Any]] = []
 
         self._load_subscriptions_from_config()
 
@@ -393,9 +396,11 @@ class GitHubDynamicsPlugin(Star):
         self._gc_download_files()
         self._download_enabled_last = self._download_enabled_global()
         await self._ensure_all_cursors()
+        await self._load_invalid_repo_pending()
         self._poll_task = asyncio.create_task(self._poll_loop())
         self._dnd_task = asyncio.create_task(self._dnd_watch_loop())
         self._download_task = asyncio.create_task(self._download_loop())
+        await self._flush_invalid_repo_pending()
         logger.info(
             f"[GitHubDynamics] Releases 下载推送全局开关: "
             f"{'开启' if self._download_enabled_global() else '关闭'}，"
@@ -524,18 +529,85 @@ class GitHubDynamicsPlugin(Star):
         logger.warning(
             f"[GitHubDynamics] 仓库 {repo} 返回 404，已自动取消 {len(affected)} 个会话的订阅"
         )
+        text = self._invalid_repo_notice_text(repo)
+        queued = self._is_dnd_active()
         for session in affected:
             try:
                 await self._remove_pending_for(session, repo)
                 await self._clear_download_cursor(session, repo)
             except Exception as e:
                 logger.error(f"[GitHubDynamics] 清理 {repo} 下载状态失败: {e}")
-            try:
-                await self._send_message_with_mentions(
-                    session, f"❌ {repo} 仓库已无效，自动取消订阅"
+            if queued:
+                self._invalid_repo_pending.append(
+                    {"session": session, "text": text, "created_at": time.time()}
                 )
+                continue
+            try:
+                await self._send_message_with_mentions(session, text)
             except Exception as e:
                 logger.error(f"[GitHubDynamics] 通知 {session} 仓库失效失败: {e}")
+        if queued:
+            await self._save_invalid_repo_pending()
+            logger.info(
+                f"[GitHubDynamics] 免打扰期间，{repo} 失效通知已延后到结束后发送"
+            )
+
+    def _invalid_repo_notice_text(self, repo: str) -> str:
+        """仓库失效通知：<作者>/<仓库> 在 <几月几日几时几分> 失效，自动取消订阅。"""
+        now = self._now_local()
+        return (
+            f"❌ {repo} 在 {now.month}月{now.day}日 "
+            f"{now.hour}时{now.minute:02d}分 失效，自动取消订阅"
+        )
+
+    async def _save_invalid_repo_pending(self):
+        try:
+            await self.put_kv_data(KV_INVALID_REPO_PENDING, self._invalid_repo_pending)
+        except Exception as e:
+            logger.error(f"[GitHubDynamics] 保存仓库失效待发送通知失败: {e}")
+
+    async def _load_invalid_repo_pending(self):
+        try:
+            raw = await self.get_kv_data(KV_INVALID_REPO_PENDING, [])
+        except Exception as e:
+            logger.error(f"[GitHubDynamics] 读取仓库失效待发送通知失败: {e}")
+            raw = []
+        pending: List[Dict[str, Any]] = []
+        if isinstance(raw, list):
+            for item in raw:
+                if not isinstance(item, dict):
+                    continue
+                session = str(item.get("session") or "").strip()
+                text = str(item.get("text") or "").strip()
+                if session and text:
+                    pending.append(
+                        {
+                            "session": session,
+                            "text": text,
+                            "created_at": float(item.get("created_at") or 0),
+                        }
+                    )
+        self._invalid_repo_pending = pending
+        if pending:
+            logger.info(
+                f"[GitHubDynamics] 恢复 {len(pending)} 条免打扰期间积压的仓库失效通知"
+            )
+
+    async def _flush_invalid_repo_pending(self):
+        """发送免打扰期间积压的仓库失效通知；仍在免打扰时保持积压。"""
+        if not self._invalid_repo_pending or self._is_dnd_active():
+            return
+        remaining: List[Dict[str, Any]] = []
+        for item in self._invalid_repo_pending:
+            try:
+                ok = await self._send_message_with_mentions(item["session"], item["text"])
+            except Exception as e:
+                logger.error(f"[GitHubDynamics] 发送仓库失效通知失败: {e}")
+                ok = False
+            if not ok:
+                remaining.append(item)
+        self._invalid_repo_pending = remaining
+        await self._save_invalid_repo_pending()
 
     async def _graphql_request(self, query: str, variables: Dict = None) -> Optional[Dict]:
         if not self._http_session or self._http_session.closed:
@@ -1183,6 +1255,7 @@ class GitHubDynamicsPlugin(Star):
                 await self._poll_once()
             finally:
                 self._dnd_catchup = False
+            await self._flush_invalid_repo_pending()
             await self._flush_downloads()
         return active
 
