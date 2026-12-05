@@ -11,10 +11,66 @@
     "default": 1800,
     "hint": "每隔多少秒检查一次动态，默认 1800 秒（30 分钟），建议不低于 600 秒"
   },
+  "pushnow_batch_size": {
+    "description": "gh pushnow 单条消息的仓库数",
+    "type": "int",
+    "default": 3,
+    "hint": "默认 3；按仓库分条发送，避免一条消息过长被平台拦截"
+  },
+  "download_push_enabled": {
+    "description": "启用 Releases 附件下载推送（全局总开关）",
+    "type": "bool",
+    "default": true,
+    "hint": "全局总开关。开启后，仍需在会话中执行 gh download <序号> 才会下载该仓库附件；下载订阅的仓库不再发普通 Releases 文本，而是按发布时间顺序发送「仓库描述 + 文件」，多个待发更新自动合并，超过条数阈值时分批发送。关闭总开关会立即删除已下载待发送的附件且不补发。"
+  },
+  "download_poll_interval": {
+    "description": "Releases 下载扫描间隔（秒）",
+    "type": "int",
+    "default": 60,
+    "hint": "独立于普通轮询，默认 60 秒、最低 30 秒；越小附件发出越快，但 GitHub API 调用越频繁"
+  },
+  "download_limit_order": {
+    "description": "下载超限时的选取方式",
+    "type": "string",
+    "options": [
+      "latest",
+      "earliest"
+    ],
+    "labels": [
+      "最新 N 个（取其中最新 1 个）",
+      "最早 N 个（取其中最新 1 个，更新的下轮处理）"
+    ],
+    "default": "latest",
+    "hint": "当一次扫描发现的新 Release 超过“每次最多推送条目数”时，下载仍只挑 1 个：latest 从最新 N 个里挑最新；earliest 从最早 N 个里挑最新，更新的版本留到下一轮继续；选择 earliest 时，下载推送末尾会提示该仓库还有多少条未推送。每次最多推送条目数为 0 时不限制。"
+  },
+  "download_max_file_mb": {
+    "description": "单个附件大小上限（MB）",
+    "type": "int",
+    "default": 200,
+    "hint": "超过该大小的附件不会下载，改为在会话中发送一条提示（文件名、实际大小、上限）并附上 GitHub 下载地址，避免占满服务器磁盘"
+  },
+  "download_msg_threshold": {
+    "description": "合并发送条数阈值",
+    "type": "int",
+    "default": 10,
+    "hint": "待发送消息总数（1 条仓库描述 + 1 个文件各算 1 条）超过该值时，按下面的合并数量与间隔分批发送；未超过则一次发完"
+  },
+  "download_batch_size": {
+    "description": "分批发送每批最大条数",
+    "type": "int",
+    "default": 10,
+    "hint": "超过阈值时每批最多发送多少条消息，用于规避 QQ 风控"
+  },
+  "download_batch_interval": {
+    "description": "分批发送间隔（秒）",
+    "type": "int",
+    "default": 3,
+    "hint": "每批之间等待多少秒，避免发送过快触发风控"
+  },
   "max_entries": {
     "description": "每次最多推送条目数",
     "type": "int",
-    "default": 5,
+    "default": 3,
     "hint": "单次推送每个订阅项最多显示多少条新动态，设为 0 则不限制"
   },
   "timezone": {
@@ -22,6 +78,24 @@
     "type": "string",
     "default": "Asia/Shanghai",
     "hint": "用于将 GitHub 动态的时间转换为本地时间，例如 Asia/Shanghai"
+  },
+  "dnd_enable": {
+    "description": "启用固定时间免打扰",
+    "type": "bool",
+    "default": false,
+    "hint": "开启后，免打扰时段内暂停轮询与推送；时段结束后自动统一获取期间的更新并发送，插件重启也不会丢失"
+  },
+  "dnd_start": {
+    "description": "免打扰开始时间",
+    "type": "string",
+    "default": "23:00",
+    "hint": "24 小时制 HH:MM，例如 23:00；开始时间晚于结束时间表示跨天（如 23:00-08:00）"
+  },
+  "dnd_end": {
+    "description": "免打扰结束时间",
+    "type": "string",
+    "default": "08:00",
+    "hint": "24 小时制 HH:MM，例如 08:00；与开始时间相同表示该时段不生效"
   },
   "username_qq": {
     "type": "list",
@@ -46,6 +120,12 @@
     "default": [],
     "hint": "只有白名单用户或管理员可以使用订阅管理指令。留空则所有用户均可使用"
   },
+  "proxy": {
+    "description": "HTTP 代理地址（可选）",
+    "type": "string",
+    "default": "",
+    "hint": "留空则自动使用 AstrBot「系统设置 → 网络设置」中配置的代理（会写入 http_proxy/https_proxy 环境变量并生效）；如需为 GitHub 单独指定代理，可填写 http://127.0.0.1:7890"
+  },
   "subscriptions": {
     "description": "GitHub 订阅配置列表（可动态添加）",
     "hint": "通过命令 gh subscribe 动态添加/删除，也可手动编辑。支持群聊独立订阅。",
@@ -60,6 +140,12 @@
             "type": "string",
             "description": "群号",
             "hint": "群聊时填群号，私聊留空",
+            "default": ""
+          },
+          "session": {
+            "type": "string",
+            "description": "会话标识（自动生成，请勿修改）",
+            "hint": "插件自动写入的完整会话标识（platform_id:消息类型:会话ID），用于精确恢复私聊/群聊订阅，通常无需手动修改",
             "default": ""
           },
           "user_id": {
@@ -78,6 +164,12 @@
             "type": "string",
             "description": "群号",
             "hint": "群聊时填群号，私聊留空",
+            "default": ""
+          },
+          "session": {
+            "type": "string",
+            "description": "会话标识（自动生成，请勿修改）",
+            "hint": "插件自动写入的完整会话标识（platform_id:消息类型:会话ID），用于精确恢复私聊/群聊订阅，通常无需手动修改",
             "default": ""
           },
           "repo_id": {
@@ -100,6 +192,12 @@
             "type": "bool",
             "description": "监听 Releases",
             "default": false
+          },
+          "download_enabled": {
+            "type": "bool",
+            "description": "Releases 下载推送",
+            "hint": "开启后该仓库的新 Release 会下载附件",
+            "default": false
           }
         }
       },
@@ -111,6 +209,12 @@
             "type": "string",
             "description": "群号",
             "hint": "群聊时填群号，私聊留空",
+            "default": ""
+          },
+          "session": {
+            "type": "string",
+            "description": "会话标识（自动生成，请勿修改）",
+            "hint": "插件自动写入的完整会话标识（platform_id:消息类型:会话ID），用于精确恢复私聊/群聊订阅，通常无需手动修改",
             "default": ""
           },
           "organization_id": {
