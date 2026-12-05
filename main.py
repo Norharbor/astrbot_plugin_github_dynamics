@@ -668,7 +668,7 @@ class GitHubDynamicsPlugin(Star):
         return result
 
     async def _resolve_repo_spec(self, spec: str) -> Optional[str]:
-        """只写 owner/repo 时自动路由：GitHub 优先，其次已记录的自建实例。"""
+        """只写 owner/repo 时自动路由：GitHub 优先，其次 Gitee，最后自建实例。"""
         spec = self._normalize_repo_spec(spec)
         if not spec:
             return None
@@ -683,7 +683,13 @@ class GitHubDynamicsPlugin(Star):
         exists = await self._repo_exists(spec)
         if exists is True:
             return spec
-        # GitHub 未命中后先探测 Gitee，再探测自建实例
+        if exists is None:
+            # GitHub 暂时探测失败（代理抖动/限流）：保留 GitHub，避免误路由到其他站点
+            logger.warning(
+                f"[GitHubDynamics] 无法确认 {spec} 在 GitHub 上是否存在，暂按 GitHub 处理"
+            )
+            return spec
+        # GitHub 明确不存在时先探测 Gitee，再探测自建实例
         gitee_spec = f"{GITEE_HOST}/{owner}/{name}"
         if await self._repo_exists(gitee_spec) is True:
             await self._remember_route(route_key, gitee_spec)
@@ -707,8 +713,8 @@ class GitHubDynamicsPlugin(Star):
                 await self._remember_route(route_key, candidate)
                 logger.info(f"[GitHubDynamics] 自动路由 {owner}/{name} -> {candidate}")
                 return candidate
-        # GitHub 明确 404 且自建实例都没有 -> 找不到；网络异常时保留 GitHub 结果，避免误判
-        return spec if exists is None else None
+        # GitHub 明确 404 且 Gitee、自建实例都没有 -> 找不到
+        return None
 
     async def _remember_host(self, host: str):
         host = self._normalize_host(host)
