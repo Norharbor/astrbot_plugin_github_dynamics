@@ -139,7 +139,7 @@ gh dl gitee.com/owner/repo
 
 ## ⬇️ Releases 下载推送
 
-后台默认开启下载推送，也可通过 `download_push_enabled` 全局关闭；该开关只控制附件下载，**不会自动为任何仓库开启下载**。对已订阅的仓库执行 `gh setdownload <序号|作者/仓库>`（简写 `gh setdl`）即可开启该会话的 Releases 附件下载，再执行一次关闭；`gh download owner/repo`（简写 `gh dl owner/repo`）则是立即下载并推送该仓库最新一条 Release，不需要订阅，也不会改变订阅或下载开关。
+后台默认开启下载推送，也可通过 `download_push_enabled` 全局关闭；该开关只控制附件下载，**不会自动为任何仓库开启下载**。对已订阅的仓库执行 `gh setdownload <序号|作者/仓库>`（简写 `gh setdl`）即可开启该会话的 Releases 附件下载，再执行一次关闭；`gh download owner/repo`（简写 `gh dl owner/repo`）则是立即下载并推送该仓库最新一条 Release，不需要订阅，也不会改变订阅或下载开关；手动推送只发文件，只有附件超限或下载失败时才会把提示与下载地址合并成一条消息。
 
 全局关或仓库未开启下载时，只正常推送 Releases 文本；仅全局开+仓库开时，该仓库不再发普通 Release 文本，改由下载队列发送「描述 + 文件」。关闭总开关会立即删除已下载待发送的附件，且这些更新不会在重新开启后补发。
 

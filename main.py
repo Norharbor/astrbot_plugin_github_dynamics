@@ -97,7 +97,7 @@ def get_group_id_from_session(session: str) -> str:
     "astrbot_plugin_github_dynamics",
     "CecilyGao",
     "通过 GitHub API 监听用户动态、仓库(Issues/Commits/Releases)及组织项目动态，支持私有仓库，多会话独立订阅与定时推送",
-    "0.1.14",
+    "0.1.15",
     "https://github.com/CecilyGao/astrbot_plugin_github_dynamics",
 )
 class GitHubDynamicsPlugin(Star):
@@ -3129,22 +3129,17 @@ class GitHubDynamicsPlugin(Star):
             yield event.plain_result(f"❌ {repo} {tag} 没有可发送的附件。")
 
     async def _deliver_manual_item(self, session: str, item_id: str) -> Dict[str, int]:
-        """手动 gh download：把仓库描述与超限/失败提示合并成一条文本，附件逐个发送。"""
+        """手动 gh download：只把超限/失败提示合并成一条文本，附件逐个发送。"""
         stats = {"text": 0, "files": 0, "notified": 0, "skipped": 0, "failed": 0}
         async with self._download_lock:
             items = self._download_state.get(session) or {}
             item = items.get(item_id)
             if not item:
                 return stats
+            # 手动下载直接用 gh download 看到仓库名即可，不再重复发“仓库更新”描述块；
+            # 这里把 desc_sent 置位，避免后续补发时又把描述补出来。
+            item["desc_sent"] = True
             parts: List[str] = []
-            has_desc = False
-            if not item.get("desc_sent"):
-                description = item.get("description") or ""
-                if description:
-                    parts.append(description)
-                    has_desc = True
-                else:
-                    item["desc_sent"] = True
             pending: List[Dict] = []
             for asset in item.get("assets", []) or []:
                 url = asset.get("browser_url") or asset.get("url") or ""
@@ -3167,8 +3162,6 @@ class GitHubDynamicsPlugin(Star):
                     await self._save_download_state()
                     return stats
                 stats["text"] = 1
-                if has_desc:
-                    item["desc_sent"] = True
                 for asset in pending:
                     asset["notice_sent"] = True
                 await self._save_download_state()
@@ -3417,7 +3410,7 @@ class GitHubDynamicsPlugin(Star):
 
     async def _cmd_help(self, event: AstrMessageEvent):
         help_text = (
-            "📦 GitHub Dynamics 插件 v0.1.14\n"
+            "📦 GitHub Dynamics 插件 v0.1.15\n"
             "命令格式：gh 子命令 [参数]\n\n"
             "可用子命令：\n"
             "👉subscribe 目标（简写 sub）    - 订阅目标\n"
