@@ -72,7 +72,7 @@
 | `gh list` | `gh list` | 列出当前会话的所有订阅及其序号。 |
 | `gh pushnow` | `gh pushnow` | 立即检查当前会话所有订阅，并推送每个订阅的最新 1 条动态（不等待轮询），每条消息默认最多 3 个仓库（`pushnow_batch_size`）；下载订阅只发 Release 文本，不发附件。 |
 | `gh check` | `gh check 目标` | 临时查询指定目标的最新动态（不添加订阅），目标语法同 `gh subscribe`。 |
-| `gh setdownload`（简写 `gh setdl`） | `gh setdownload 序号` | 开启/关闭当前会话对指定仓库 Releases 的下载推送，序号通过 `gh list` 查看。仅对仓库订阅生效；首次开启以当前最新 Release 为基线，不补历史。 |
+| `gh setdownload`（简写 `gh setdl`） | `gh setdownload <序号\|作者/仓库>` | 开启/关闭当前会话对指定仓库 Releases 的下载推送，序号通过 `gh list` 查看。仅对仓库订阅生效；首次开启以当前最新 Release 为基线，不补历史。 |
 | `gh download`（简写 `gh dl`） | `gh download 仓库` / `gh download 序号` | 仓库形式：立即下载并推送该仓库**最新一条** Release 的附件到当前会话，**无需订阅**（仍受全局 `download_push_enabled` 控制，不会自动订阅或开启下载）；序号形式：强制重新下载并发送当前会话**已订阅**仓库的**最近一条** Release，要求该仓库在订阅列表中且全局开关打开（不要求已开启下载推送）。 |
 
 提示：命令中的 <目标> 可以是用户登录名、仓库名（owner/repo，可加 :issues,commits,releases等）、组织项目（org/number）；Gitee 与自建实例写 host/owner/repo 或完整地址，例如：
@@ -139,7 +139,7 @@ gh dl gitee.com/owner/repo
 
 ## ⬇️ Releases 下载推送
 
-后台默认开启下载推送，也可通过 `download_push_enabled` 全局关闭；该开关只控制附件下载，**不会自动为任何仓库开启下载**。对已订阅的仓库执行 `gh setdownload <序号>`（简写 `gh setdl`）即可开启该会话的 Releases 附件下载，再执行一次关闭；`gh download owner/repo`（简写 `gh dl owner/repo`）则是立即下载并推送该仓库最新一条 Release，不需要订阅，也不会改变订阅或下载开关。
+后台默认开启下载推送，也可通过 `download_push_enabled` 全局关闭；该开关只控制附件下载，**不会自动为任何仓库开启下载**。对已订阅的仓库执行 `gh setdownload <序号|作者/仓库>`（简写 `gh setdl`）即可开启该会话的 Releases 附件下载，再执行一次关闭；`gh download owner/repo`（简写 `gh dl owner/repo`）则是立即下载并推送该仓库最新一条 Release，不需要订阅，也不会改变订阅或下载开关。
 
 全局关或仓库未开启下载时，只正常推送 Releases 文本；仅全局开+仓库开时，该仓库不再发普通 Release 文本，改由下载队列发送「描述 + 文件」。关闭总开关会立即删除已下载待发送的附件，且这些更新不会在重新开启后补发。
 

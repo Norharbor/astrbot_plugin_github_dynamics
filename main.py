@@ -97,7 +97,7 @@ def get_group_id_from_session(session: str) -> str:
     "astrbot_plugin_github_dynamics",
     "CecilyGao",
     "通过 GitHub API 监听用户动态、仓库(Issues/Commits/Releases)及组织项目动态，支持私有仓库，多会话独立订阅与定时推送",
-    "0.1.13",
+    "0.1.14",
     "https://github.com/CecilyGao/astrbot_plugin_github_dynamics",
 )
 class GitHubDynamicsPlugin(Star):
@@ -2183,23 +2183,27 @@ class GitHubDynamicsPlugin(Star):
             if magic != b"PK":
                 raise ValueError("下载内容不是有效 ZIP（可能拿到的是 GitHub API 元数据）")
 
-    def _download_failure_text(self, item: Dict, assets: List[Dict]) -> str:
+    def _format_asset_failure(self, item: Dict, asset: Dict) -> str:
         nl = chr(10)
         lines = [
             "⚠️ Releases 下载失败",
             f"仓库：{item.get('repo', '')}",
             f"版本：{item.get('tag', '')}",
+            f"文件：{asset.get('name') or '未知'}",
         ]
-        for asset in assets:
-            url = asset.get("browser_url") or asset.get("url") or ""
-            lines.append(f"文件：{asset.get('name') or '未知'}")
-            if url:
-                lines.append(f"下载地址：{url}")
-            error = asset.get("error") or ""
-            if error:
-                lines.append(f"原因：{error}")
+        url = asset.get("browser_url") or asset.get("url") or ""
+        if url:
+            lines.append(f"下载地址：{url}")
+        error = asset.get("error") or ""
+        if error:
+            lines.append(f"原因：{error}")
         lines.append("可复制下载地址手动下载。")
         return nl.join(lines)
+
+    def _download_failure_text(self, item: Dict, assets: List[Dict]) -> str:
+        nl = chr(10)
+        blocks = [self._format_asset_failure(item, asset) for asset in assets]
+        return nl.join(blocks)
 
     async def _notify_item_download_failures(self, session: str, item: Dict):
         """下载失败后立即推送「失败原因 + 下载地址」，不再定时重试。"""
@@ -2983,17 +2987,56 @@ class GitHubDynamicsPlugin(Star):
             yield event.plain_result("当前会话没有任何订阅，请先使用 gh subscribe 添加订阅。")
             return
         if not index:
-            yield event.plain_result("用法：gh setdownload <序号>，序号可通过 gh list 查看。")
+            yield event.plain_result(
+                "用法：gh setdownload <序号|作者/仓库>，序号可通过 gh list 查看。"
+            )
             return
-        try:
-            idx = int(index) - 1
-        except ValueError:
-            yield event.plain_result("❌ 序号必须为数字")
-            return
-        if idx < 0 or idx >= len(items):
-            yield event.plain_result(f"❌ 序号超出范围，当前共有 {len(items)} 个订阅")
-            return
-        sub = items[idx]
+        target = index.strip()
+        sub = None
+        if target.isdigit():
+            idx = int(target) - 1
+            if idx < 0 or idx >= len(items):
+                yield event.plain_result(f"❌ 序号超出范围，当前共有 {len(items)} 个订阅")
+                return
+            sub = items[idx]
+        else:
+            head, _ = self._strip_events_suffix(target)
+            spec = self._normalize_repo_spec(head)
+            if not spec:
+                yield event.plain_result(
+                    "❌ 无法识别的仓库，请写 序号、作者/仓库 或 host/作者/仓库"
+                )
+                return
+            host, owner, name = self._split_repo_spec(spec)
+            for candidate in items:
+                if candidate.get("type") != "repo":
+                    continue
+                c_host, c_owner, c_name = self._split_repo_spec(
+                    candidate.get("repo") or ""
+                )
+                if not c_owner or not c_name:
+                    continue
+                if self._is_github_host(host):
+                    matched = (
+                        c_owner.lower() == owner.lower()
+                        and c_name.lower() == name.lower()
+                    )
+                else:
+                    matched = (
+                        c_host.lower(),
+                        c_owner.lower(),
+                        c_name.lower(),
+                    ) == (host.lower(), owner.lower(), name.lower())
+                if matched:
+                    sub = candidate
+                    break
+            if sub is None:
+                shown = spec if not self._is_github_host(host) else f"{owner}/{name}"
+                yield event.plain_result(
+                    f"❌ 当前会话没有订阅仓库 {shown}，"
+                    f"请先 gh subscribe {shown} 再开启下载推送。"
+                )
+                return
         if sub.get("type") != "repo":
             yield event.plain_result("❌ 只有仓库订阅支持 Releases 下载推送")
             return
@@ -3016,7 +3059,9 @@ class GitHubDynamicsPlugin(Star):
             async with self._download_lock:
                 await self._remove_pending_for(session, repo)
             await self._clear_download_cursor(session, repo)
-            yield event.plain_result(f"✅ 已关闭仓库 {repo} 的 Releases 下载推送，并清理未发送的下载文件。")
+            yield event.plain_result(
+                f"✅ 已关闭仓库 {repo} 的 Releases 下载推送，并清理未发送的下载文件。"
+            )
 
     async def _manual_push_release(self, event: AstrMessageEvent, repo: str):
         """手动下载并推送指定仓库最新 Release：不要求已订阅，但要求全局开关开启。"""
@@ -3075,41 +3120,89 @@ class GitHubDynamicsPlugin(Star):
                 manual_item["manual"] = True
                 await self._save_download_state()
         item = (self._download_state.get(session) or {}).get(item_id)
-        if item is not None:
-            # 手动补发只发送附件，不再重复发送仓库描述
-            item["desc_sent"] = True
-            await self._save_download_state()
-        # 记录附件状态：全部超限时 flush 只会发送“过大 + 下载地址”提示，
-        # 此时不应该再回复“已重新下载并发送”。
-        assets_snapshot = [dict(a) for a in (item.get("assets") or [])] if item else []
-        # 手动指令不受免打扰限制：下载完成后立即发送
-        await self._flush_downloads(force=True)
-        item = (self._download_state.get(session) or {}).get(item_id)
-        if assets_snapshot and all(
-            a.get("status") == "skipped" for a in assets_snapshot
-        ):
-            notices = [
-                self._oversized_notice(a)
-                for a in assets_snapshot
-                if a.get("browser_url") or a.get("url")
-            ]
-            if notices:
-                yield event.plain_result("\n\n".join(notices))
-            else:
-                yield event.plain_result(
-                    f"⚠️ {repo} {tag} 的附件都超过了大小上限，已跳过下载。"
-                )
+        if item is None:
+            yield event.plain_result(f"❌ {repo} {tag} 没有可发送的附件。")
             return
-        if any(a.get("status") == "failed" for a in assets_snapshot):
-            yield event.plain_result(
-                f"⚠️ {repo} {tag} 下载失败，已推送下载地址，可手动下载。"
-            )
-        elif item is None:
-            yield event.plain_result(f"✅ 已下载并发送 {repo} {tag}。")
-        else:
-            yield event.plain_result(
-                f"⚠️ {repo} {tag} 已下载，但发送未完成，将在下一轮继续发送。"
-            )
+        # 手动指令不受免打扰限制：下载完成后立即把提示合并成一条再发文件
+        stats = await self._deliver_manual_item(session, item_id)
+        if not (stats.get("text") or stats.get("files") or stats.get("notified")):
+            yield event.plain_result(f"❌ {repo} {tag} 没有可发送的附件。")
+
+    async def _deliver_manual_item(self, session: str, item_id: str) -> Dict[str, int]:
+        """手动 gh download：把仓库描述与超限/失败提示合并成一条文本，附件逐个发送。"""
+        stats = {"text": 0, "files": 0, "notified": 0, "skipped": 0, "failed": 0}
+        async with self._download_lock:
+            items = self._download_state.get(session) or {}
+            item = items.get(item_id)
+            if not item:
+                return stats
+            parts: List[str] = []
+            has_desc = False
+            if not item.get("desc_sent"):
+                description = item.get("description") or ""
+                if description:
+                    parts.append(description)
+                    has_desc = True
+                else:
+                    item["desc_sent"] = True
+            pending: List[Dict] = []
+            for asset in item.get("assets", []) or []:
+                url = asset.get("browser_url") or asset.get("url") or ""
+                if not url:
+                    continue
+                if asset.get("notice_sent"):
+                    stats["notified"] += 1
+                    continue
+                status = asset.get("status")
+                if status == "skipped":
+                    parts.append(self._oversized_notice(asset))
+                    pending.append(asset)
+                    stats["skipped"] += 1
+                elif status == "failed":
+                    parts.append(self._format_asset_failure(item, asset))
+                    pending.append(asset)
+                    stats["failed"] += 1
+            if parts:
+                if not await self._send_message_with_mentions(session, chr(10).join(parts)):
+                    await self._save_download_state()
+                    return stats
+                stats["text"] = 1
+                if has_desc:
+                    item["desc_sent"] = True
+                for asset in pending:
+                    asset["notice_sent"] = True
+                await self._save_download_state()
+            for asset in item.get("assets", []) or []:
+                if asset.get("status") != "ready" or asset.get("sent"):
+                    continue
+                path = asset.get("path") or ""
+                if not path or not os.path.exists(path):
+                    asset["status"] = "failed"
+                    asset["error"] = "本地文件已丢失，请重新下载"
+                    asset["notice_sent"] = False
+                    await self._save_download_state()
+                    return stats
+                ok = await self._send_file_message(
+                    session,
+                    path,
+                    asset.get("display_name") or asset.get("name") or "file",
+                )
+                if not ok:
+                    return stats
+                asset["sent"] = True
+                asset["status"] = "sent"
+                try:
+                    os.remove(path)
+                    asset["path"] = ""
+                except OSError as e:
+                    logger.warning(
+                        f"[GitHubDynamics] 已发送文件但删除失败: {path}: {e}"
+                    )
+                stats["files"] += 1
+                await self._save_download_state()
+            self._drop_finished_item(session, item)
+            await self._save_download_state()
+        return stats
 
     async def _cmd_redownload(self, event: AstrMessageEvent, index: Optional[str]):
         """重新下载并发送指定仓库最新的一条 Release（即使此前已经发送过）。"""
@@ -3324,13 +3417,13 @@ class GitHubDynamicsPlugin(Star):
 
     async def _cmd_help(self, event: AstrMessageEvent):
         help_text = (
-            "📦 GitHub Dynamics 插件 v0.1.13\n"
+            "📦 GitHub Dynamics 插件 v0.1.14\n"
             "命令格式：gh 子命令 [参数]\n\n"
             "可用子命令：\n"
             "👉subscribe 目标（简写 sub）    - 订阅目标\n"
             "👉unsubscribe 序号（简写 unsub）    - 取消订阅\n"
-            "👉setdownload 序号    - 开启/关闭该仓库订阅的 Releases 下载推送\n"
-            "👉download 仓库    - 立即下载并推送该仓库最新 Release（无需订阅，需全局开关）\n"
+            "👉setdownload 序号|作者/仓库    - 开启/关闭该仓库订阅的 Releases 下载推送\n"
+            "👉download 仓库    - 立即下载并推送该仓库最新 Release（无需订阅，需全局开关；提示合并成一条）\n"
             "👉download 序号    - 重新下载并发送该订阅仓库最近一条 Release（需已订阅、总开关开）\n"
             "👉list    - 列出当前会话的订阅\n"
             "👉pushnow    - 在当前会话立即推送每个订阅的最新 1 条动态\n"
