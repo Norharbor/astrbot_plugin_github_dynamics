@@ -42,7 +42,7 @@
 | `username_qq` | list | `[]` | GitHub 用户名与 QQ 号的映射列表，格式见下方示例。 |
 | `whitelist` | list | `[]` | 允许使用订阅命令的用户 ID 列表，为空则所有用户可用。 |
 | `proxy` | string | (空) | 访问 GitHub 使用的代理地址，留空则跟随 AstrBot「系统设置 → 网络设置」中的代理。 |
-| `dnd_enable` | bool | `false` | 是否启用固定时间免打扰。 |
+| `dnd_enable` | bool | `false` | 免打扰总开关；也可在聊天里用 `gh dnd on` / `gh dnd off` 切换，两处是同一个开关。 |
 | `dnd_start` | string | `23:00` | 免打扰开始时间（24 小时制 HH:MM）。 |
 | `dnd_end` | string | `08:00` | 免打扰结束时间（24 小时制 HH:MM）；早于开始时间表示跨天，起止相同表示不生效。 |
 | `download_push_enabled` | bool | `true` | 下载推送总开关。开启后仍需在会话内用 `gh setdownload` 为具体仓库开启下载，或用 `gh download <仓库>` 立即下载推送一次；已开启下载的仓库不再发普通 Releases 文本，而是按发布时间顺序发送「仓库描述 + 文件」。关闭总开关会立即删除已下载待发送的附件且不补发。 |
@@ -71,6 +71,7 @@
 | `gh unsubscribe`（简写 `gh unsub`） | `gh unsubscribe 序号` | 取消当前会话中的某个订阅。序号通过 `gh list` 查看。 |
 | `gh list` | `gh list` | 列出当前会话的所有订阅及其序号。 |
 | `gh pushnow` | `gh pushnow` | 立即检查当前会话所有订阅，并推送每个订阅的最新 1 条动态（不等待轮询），每条消息默认最多 3 个仓库（`pushnow_batch_size`）；下载订阅只发 Release 文本，不发附件。 |
+| `gh dnd [on/off/status]` | `gh dnd on` | 免打扰总开关，与设置页 `dnd_enable` 共用；不带参数查看当前状态与时段。 |
 | `gh check` | `gh check 目标` | 临时查询指定目标的最新动态（不添加订阅），目标语法同 `gh subscribe`。 |
 | `gh setdownload`（简写 `gh setdl`） | `gh setdownload <序号\|作者/仓库>` | 开启/关闭当前会话对指定仓库 Releases 的下载推送，序号通过 `gh list` 查看。仅对仓库订阅生效；首次开启以当前最新 Release 为基线，不补历史。 |
 | `gh download`（简写 `gh dl`） | `gh download 仓库` / `gh download 序号` | 仓库形式：立即下载并推送该仓库**最新一条** Release 的附件到当前会话，**无需订阅**（仍受全局 `download_push_enabled` 控制，不会自动订阅或开启下载）；序号形式：强制重新下载并发送当前会话**已订阅**仓库的**最近一条** Release，要求该仓库在订阅列表中且全局开关打开（不要求已开启下载推送）。 |
@@ -127,13 +128,14 @@ gh dl gitee.com/owner/repo
 
 ## 🌙 免打扰
 
-在插件设置中开启 `dnd_enable` 并配置 `dnd_start` / `dnd_end` 后，免打扰时段内插件会暂停轮询与推送；时段结束时自动执行一次统一获取，把期间所有新动态按会话合并发送。
+在插件设置中开启 `dnd_enable`（或在聊天里发 `gh dnd on`）并配置 `dnd_start` / `dnd_end` 后，免打扰时段内插件会暂停轮询与推送；时段结束时自动执行一次统一获取，把期间所有新动态按会话合并发送。
 
 - 支持跨天区间，例如 `23:00` 到 `08:00`。
 - 免打扰期间不轮询，订阅游标不会前进；插件重载或机器人重启后，时段结束仍会补齐期间的更新，不会因重启丢失或重复通知。
 - 若插件启动时免打扰已经结束，常规轮询会立即补发期间的新动态。
 - 补发时会自动放宽单次条数上限（每个订阅最多扫描最近 50 条动态），并按长度分段发送，避免长消息被平台截断。
-- `gh list` 会显示当前免打扰状态；`gh pushnow` 在免打扰期间会提示稍后自动推送。
+- `gh dnd on` / `gh dnd off` 可随时开关免打扰总开关，与设置页同步；`gh dnd` 查看状态。
+- `gh list` 会显示当前免打扰状态（关闭时也会显示）；`gh pushnow` 在免打扰期间会提示稍后自动推送。
 - `gh check` 是即时查询，不受免打扰影响。
 - 免打扰期间若有订阅的仓库失效，取消订阅的通知会先积压，等免打扰结束后再发送（插件重启后也会补发）。
 

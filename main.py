@@ -97,7 +97,7 @@ def get_group_id_from_session(session: str) -> str:
     "astrbot_plugin_github_dynamics",
     "CecilyGao",
     "通过 GitHub API 监听用户动态、仓库(Issues/Commits/Releases)及组织项目动态，支持私有仓库，多会话独立订阅与定时推送",
-    "0.1.15",
+    "0.1.16",
     "https://github.com/CecilyGao/astrbot_plugin_github_dynamics",
 )
 class GitHubDynamicsPlugin(Star):
@@ -3244,12 +3244,84 @@ class GitHubDynamicsPlugin(Star):
         msg = "📋 当前会话的订阅列表：\n"
         for i, sub in enumerate(items, 1):
             msg += f"{i}. {self._format_sub(sub)}\n"
-        status = self._dnd_status_text()
-        if status:
-            msg += f"\n{status}"
+        status = self._dnd_status_text() or "🌙 免打扰：已关闭（gh dnd on 可开启）"
+        msg += f"\n{status}"
         global_download = "已开启" if self._download_enabled_global() else "已关闭"
         msg += f"\n⬇️ Releases 下载推送全局开关：{global_download}"
         yield event.plain_result(msg)
+
+    async def _cmd_dnd(self, event: AstrMessageEvent, action: Optional[str]):
+        """免打扰总开关：gh dnd [on|off|status]，与设置页的 dnd_enable 共用同一字段。"""
+        if not is_user_allowed(self, event):
+            yield event.plain_result("❌ 你没有权限使用此指令")
+            return
+
+        arg = (action or "").strip().lower()
+        if not arg or arg in ["status", "state", "状态", "查询"]:
+            if not bool(self.config.get("dnd_enable", False)):
+                yield event.plain_result(
+                    "🌙 免打扰总开关：已关闭\n"
+                    "用 gh dnd on 开启，或到插件设置里打开「启用固定时间免打扰」。"
+                )
+                return
+            if not self._dnd_window():
+                yield event.plain_result(
+                    "🌙 免打扰总开关：已开启，但时间段配置无效"
+                    f"（当前 {self._dnd_range_text()}，需为 HH:MM 且起止时间不同）"
+                )
+                return
+            if self._is_dnd_active():
+                yield event.plain_result(
+                    f"🌙 免打扰总开关：已开启（{self._dnd_range_text()}）\n"
+                    "当前处于免打扰时段，期间暂停推送；结束后会自动统一获取并发送。"
+                )
+            else:
+                yield event.plain_result(
+                    f"🌙 免打扰总开关：已开启（{self._dnd_range_text()}）\n当前不在免打扰时段。"
+                )
+            return
+
+        if arg in ["on", "enable", "true", "1", "开", "开启"]:
+            enable = True
+        elif arg in ["off", "disable", "false", "0", "关", "关闭"]:
+            enable = False
+        else:
+            yield event.plain_result("用法：gh dnd [on|off|status]")
+            return
+
+        if bool(self.config.get("dnd_enable", False)) == enable:
+            yield event.plain_result(
+                f"🌙 免打扰总开关：{'已开启' if enable else '已关闭'}（无需重复设置）"
+            )
+            return
+
+        self.config["dnd_enable"] = enable
+        try:
+            self.config.save_config()
+        except Exception as e:
+            logger.error(f"[GitHubDynamics] 保存免打扰总开关失败: {e}")
+            yield event.plain_result(
+                "⚠️ 免打扰总开关已临时修改，但写入插件设置失败，重启后可能恢复原值。"
+            )
+            return
+
+        if enable:
+            if not self._dnd_window():
+                yield event.plain_result(
+                    "🌙 免打扰总开关：已开启，但时间段配置无效"
+                    f"（当前 {self._dnd_range_text()}），请到插件设置里把开始/结束时间改成 HH:MM 且起止不同。"
+                )
+                return
+            active = self._is_dnd_active()
+            extra = "当前正处于该时段，推送已暂停。" if active else "当前不在该时段。"
+            yield event.plain_result(
+                f"🌙 免打扰总开关：已开启（{self._dnd_range_text()}）\n{extra}已同步到插件设置。"
+            )
+        else:
+            yield event.plain_result(
+                "🌙 免打扰总开关：已关闭\n"
+                "已同步到插件设置；若刚退出免打扰时段，30 秒内会自动补发期间积压的更新。"
+            )
 
     async def _cmd_pushnow(self, event: AstrMessageEvent):
         if not is_user_allowed(self, event):
@@ -3410,7 +3482,7 @@ class GitHubDynamicsPlugin(Star):
 
     async def _cmd_help(self, event: AstrMessageEvent):
         help_text = (
-            "📦 GitHub Dynamics 插件 v0.1.15\n"
+            "📦 GitHub Dynamics 插件 v0.1.16\n"
             "命令格式：gh 子命令 [参数]\n\n"
             "可用子命令：\n"
             "👉subscribe 目标（简写 sub）    - 订阅目标\n"
@@ -3419,6 +3491,7 @@ class GitHubDynamicsPlugin(Star):
             "👉download 仓库    - 立即下载并推送该仓库最新 Release（无需订阅，需全局开关；提示合并成一条）\n"
             "👉download 序号    - 重新下载并发送该订阅仓库最近一条 Release（需已订阅、总开关开）\n"
             "👉list    - 列出当前会话的订阅\n"
+            "👉dnd [on|off]    - 免打扰总开关（与设置页共用；不带参数查看状态）\n"
             "👉pushnow    - 在当前会话立即推送每个订阅的最新 1 条动态\n"
             "👉check 目标    - 查询目标的最新动态（不订阅）\n"
             "👉help    - 显示本帮助\n\n"
@@ -3484,6 +3557,10 @@ class GitHubDynamicsPlugin(Star):
                 yield result
         elif subcmd in ["list", "ls"]:
             async for result in self._cmd_list(event):
+                yield result
+        elif subcmd in ["dnd"]:
+            arg = args[0] if args else None
+            async for result in self._cmd_dnd(event, arg):
                 yield result
         elif subcmd in ["pushnow", "push"]:
             async for result in self._cmd_pushnow(event):
