@@ -97,8 +97,8 @@ def get_group_id_from_session(session: str) -> str:
     "astrbot_plugin_github_dynamics",
     "CecilyGao",
     "通过 GitHub API 监听用户动态、仓库(Issues/Commits/Releases)及组织项目动态，支持私有仓库，多会话独立订阅与定时推送",
-    "0.1.16",
-    "https://github.com/CecilyGao/astrbot_plugin_github_dynamics",
+    "0.1.17",
+    "https://github.com/Norharbor/astrbot_plugin_github_dynamics",
 )
 class GitHubDynamicsPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
@@ -3482,7 +3482,7 @@ class GitHubDynamicsPlugin(Star):
 
     async def _cmd_help(self, event: AstrMessageEvent):
         help_text = (
-            "📦 GitHub Dynamics 插件 v0.1.16\n"
+            "📦 GitHub Dynamics 插件 v0.1.17\n"
             "命令格式：gh 子命令 [参数]\n\n"
             "可用子命令：\n"
             "👉subscribe 目标（简写 sub）    - 订阅目标\n"
@@ -3525,7 +3525,10 @@ class GitHubDynamicsPlugin(Star):
         else:
             return f"项目 {sub['org']}/{sub['number']}"
 
-    @filter.command("gh")
+    @filter.command(
+        "gh",
+        desc="GitHub 动态推送：订阅/取消订阅、Releases 下载推送、立即推送、查询动态、免打扰总开关",
+    )
     async def gh(self, event: AstrMessageEvent):
         full_text = event.message_str.strip()
         parts = full_text.split()
