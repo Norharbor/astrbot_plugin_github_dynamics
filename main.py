@@ -26,8 +26,9 @@ GRAPHQL_API = "https://api.github.com/graphql"
 # 订阅目标可写成 owner/repo、host/owner/repo 或完整 URL；非 GitHub 主机走 https://<host>/api/v1
 DEFAULT_REPO_HOST = "github.com"
 GITHUB_HOSTS = {"github.com", "www.github.com", "api.github.com"}
-GITEE_HOST = "gitee.com"
-GITEE_HOSTS = {"gitee.com", "www.gitee.com"}
+# 自建实例的 API 版本不统一：Gitea / Forgejo / Gogs 用 /api/v1，
+# Gitee 用 GitHub 风格的 /api/v5。插件按顺序探测并记住命中的基址。
+CUSTOM_API_BASES = ("/api/v1", "/api/v5")
 EVENT_NAMES = ("issues", "commits", "releases")
 
 KV_LAST_CURSOR_PREFIX = "ghd_cursor_"
@@ -97,7 +98,7 @@ def get_group_id_from_session(session: str) -> str:
     "astrbot_plugin_github_dynamics",
     "CecilyGao",
     "通过 GitHub API 监听用户动态、仓库(Issues/Commits/Releases)及组织项目动态，支持私有仓库，多会话独立订阅与定时推送",
-    "0.1.17",
+    "0.1.18",
     "https://github.com/Norharbor/astrbot_plugin_github_dynamics",
 )
 class GitHubDynamicsPlugin(Star):
@@ -145,6 +146,8 @@ class GitHubDynamicsPlugin(Star):
         self._invalid_repo_pending: List[Dict[str, Any]] = []
         self._known_hosts: List[str] = []
         self._repo_routes: Dict[str, str] = {}
+        # 自建实例 API 基址缓存：host -> https://host/api/v1 或 /api/v5
+        self._host_api_bases: Dict[str, str] = {}
 
         self._load_subscriptions_from_config()
 
@@ -436,26 +439,27 @@ class GitHubDynamicsPlugin(Star):
     def _is_github_host(host: str) -> bool:
         return (host or "").lower() in GITHUB_HOSTS
 
-    @staticmethod
-    def _is_gitee_host(host: str) -> bool:
-        return (host or "").lower() in GITEE_HOSTS
-
-    @staticmethod
-    def _api_base_for(host: str) -> str:
+    def _api_base_for(self, host: str) -> str:
+        """自建实例的 API 基址：优先用探测缓存，默认 /api/v1。"""
         host = (host or DEFAULT_REPO_HOST).lower()
         if host in GITHUB_HOSTS:
             return REST_API_BASE
-        if host in GITEE_HOSTS:
-            return "https://gitee.com/api/v5"
+        cached = self._host_api_bases.get(host)
+        if cached:
+            return cached
         return f"https://{host}/api/v1"
+
+    def _is_github_style_api(self, host: str) -> bool:
+        """GitHub 与 Gitee v5 的接口风格一致（per_page 分页、created 排序）。"""
+        if self._is_github_host(host):
+            return True
+        return self._api_base_for(host).rstrip("/").endswith("/api/v5")
 
     @staticmethod
     def _web_base_for(host: str) -> str:
         host = (host or DEFAULT_REPO_HOST).lower()
         if host in GITHUB_HOSTS:
             return "https://github.com"
-        if host in GITEE_HOSTS:
-            return "https://gitee.com"
         return f"https://{host}"
 
     # ========================= 游标管理 =========================
@@ -518,6 +522,8 @@ class GitHubDynamicsPlugin(Star):
         # 把历史上记录过的自建实例同步进插件设置，方便在配置页查看和修改
         for known_host in list(self._known_hosts):
             await self._persist_host_to_config(known_host)
+        # 预热自建实例的 API 基址，避免重启后已有订阅用错接口
+        await self._warm_api_bases()
         await self._ensure_all_cursors()
         await self._load_invalid_repo_pending()
         self._poll_task = asyncio.create_task(self._poll_loop())
@@ -598,16 +604,7 @@ class GitHubDynamicsPlugin(Star):
             return time_str
 
     # ========================= GitHub API 请求 =========================
-    def _with_gitee_token(self, url: str) -> str:
-        """Gitee 可选访问令牌：配置后附在查询串里，提高 API 频率上限。"""
-        token = str(self.config.get("gitee_token") or "").strip()
-        if not token or "gitee.com/api/v5" not in url or "access_token=" in url:
-            return url
-        sep = "&" if "?" in url else "?"
-        return f"{url}{sep}access_token={token}"
-
     async def _rest_api_get(self, url: str, quiet_404: bool = False) -> Optional[List[Dict]]:
-        url = self._with_gitee_token(url)
         if "api.github.com" in url:
             if not self._http_session or self._http_session.closed:
                 self._http_session = self._create_http_session()
@@ -634,22 +631,46 @@ class GitHubDynamicsPlugin(Star):
         host, owner, name = self._split_repo_spec(repo)
         if not owner or not name:
             return None
-        url = self._with_gitee_token(f"{self._api_base_for(host)}/repos/{owner}/{name}")
         if self._is_github_host(host):
             if not self._http_session or self._http_session.closed:
                 self._http_session = self._create_http_session()
             session = self._http_session
+            bases = [self._api_base_for(host)]
+            probing = False
         else:
             session = self._get_custom_session()
-        try:
-            async with session.get(url) as resp:
-                if resp.status == 404:
-                    return False
-                if resp.status == 200:
-                    return True
+            cached = self._host_api_bases.get(host)
+            if cached:
+                bases = [cached]
+                probing = False
+            else:
+                bases = [f"https://{host}{suffix}" for suffix in CUSTOM_API_BASES]
+                probing = True
+        saw_404 = False
+        saw_error = False
+        for base in bases:
+            url = f"{base}/repos/{owner}/{name}"
+            try:
+                async with session.get(url) as resp:
+                    if resp.status == 200:
+                        if not self._is_github_host(host):
+                            self._host_api_bases[host] = base
+                            logger.info(
+                                f"[GitHubDynamics] 自建实例 {host} 使用接口 {base}"
+                            )
+                        return True
+                    if resp.status == 404:
+                        saw_404 = True
+                        continue
+                    if probing and resp.status in (401, 403, 405):
+                        # 接口版本不对时常见 401/403（如 Gitee 的 /api/v1），换下一个基址
+                        continue
+                    saw_error = True
+            except Exception:
                 return None
-        except Exception:
-            return None
+        if saw_404 and not saw_error:
+            return False
+        return None
 
     @staticmethod
     def _normalize_host(text: str) -> str:
@@ -682,14 +703,14 @@ class GitHubDynamicsPlugin(Star):
         hosts.extend(self._known_hosts)
         seen, result = set(), []
         for host in hosts:
-            if not host or self._is_github_host(host) or self._is_gitee_host(host) or host in seen:
+            if not host or self._is_github_host(host) or host in seen:
                 continue
             seen.add(host)
             result.append(host)
         return result
 
     async def _resolve_repo_spec(self, spec: str) -> Optional[str]:
-        """只写 owner/repo 时自动路由：GitHub 优先，其次 Gitee，最后自建实例。"""
+        """只写 owner/repo 时自动路由：GitHub 优先，其次自建实例（含 Gitee）。"""
         spec = self._normalize_repo_spec(spec)
         if not spec:
             return None
@@ -711,11 +732,7 @@ class GitHubDynamicsPlugin(Star):
                 f"[GitHubDynamics] 无法确认 {spec} 在 GitHub 上是否存在，暂按 GitHub 处理"
             )
             return spec
-        # GitHub 明确不存在时先探测 Gitee，再探测自建实例
-        gitee_spec = f"{GITEE_HOST}/{owner}/{name}"
-        if await self._repo_exists(gitee_spec) is True:
-            await self._remember_route(route_key, gitee_spec)
-            return gitee_spec
+        # GitHub 明确不存在时依次探测自建实例（gitee.com 也走这条路）
         candidates = self._configured_hosts()
         cached = self._repo_routes.get(route_key)
         if cached:
@@ -735,12 +752,26 @@ class GitHubDynamicsPlugin(Star):
                 await self._remember_route(route_key, candidate)
                 logger.info(f"[GitHubDynamics] 自动路由 {owner}/{name} -> {candidate}")
                 return candidate
-        # GitHub 明确 404 且 Gitee、自建实例都没有 -> 找不到
+        # GitHub 明确 404 且自建实例也没有 -> 找不到
         return None
+
+    async def _warm_api_bases(self):
+        """启动时探测自建实例的 API 基址（/api/v1 或 /api/v5），供已有订阅复用。"""
+        for items in self.subscriptions.values():
+            for sub in items:
+                if sub.get("type") != "repo":
+                    continue
+                repo = sub.get("repo", "")
+                host, owner, name = self._split_repo_spec(repo)
+                if not owner or not name:
+                    continue
+                if self._is_github_host(host) or host in self._host_api_bases:
+                    continue
+                await self._repo_exists(repo)
 
     async def _remember_host(self, host: str):
         host = self._normalize_host(host)
-        if not host or self._is_github_host(host) or self._is_gitee_host(host):
+        if not host or self._is_github_host(host):
             return
         if host not in self._known_hosts:
             self._known_hosts.append(host)
@@ -754,7 +785,7 @@ class GitHubDynamicsPlugin(Star):
     async def _persist_host_to_config(self, host: str):
         """把识别到的自建实例写进 custom_hosts，方便在插件设置里查看和修改。"""
         host = self._normalize_host(host)
-        if not host or self._is_github_host(host) or self._is_gitee_host(host):
+        if not host or self._is_github_host(host):
             return
         raw = self.config.get("custom_hosts") or []
         if isinstance(raw, str):
@@ -1083,15 +1114,8 @@ class GitHubDynamicsPlugin(Star):
         if not owner or not name:
             raise ValueError(f"Invalid repo: {repo}")
         base = f"{self._api_base_for(host)}/repos/{owner}/{name}"
-        if self._is_gitee_host(host):
-            # Gitee API v5：分页参数是 per_page，issue 排序用 created
-            if event_type == "issues":
-                return f"{base}/issues?state=all&sort=created&direction=desc&per_page={per_page}"
-            elif event_type == "commits":
-                return f"{base}/commits?per_page={per_page}"
-            elif event_type == "releases":
-                return f"{base}/releases?per_page={per_page}"
-        if self._is_github_host(host):
+        if self._is_github_style_api(host):
+            # GitHub / Gitee v5：分页参数是 per_page，issue 排序用 created
             if event_type == "issues":
                 return f"{base}/issues?state=all&sort=created&direction=desc&per_page={per_page}"
             elif event_type == "commits":
@@ -1888,15 +1912,13 @@ class GitHubDynamicsPlugin(Star):
             status = "pending"
             error = ""
             skip_reason = ""
-            host, _, _ = self._split_repo_spec(repo)
-            if self._is_gitee_host(host) and "/archive/refs/" in str(
-                raw_asset.get("browser_download_url") or ""
-            ):
-                # Gitee 的源码归档链接对匿名请求返回登录/验证页面，无法直接下载，
-                # 改为发送下载地址，避免每次都判定为下载失败。
+            browser_url = str(raw_asset.get("browser_download_url") or "")
+            if "/archive/" in browser_url:
+                # 源码归档链接（GitHub / Gitea / Gitee 的 /archive/...）匿名请求
+                # 常返回登录或验证页面，无法直接下载，改为发送下载地址。
                 status = "skipped"
                 skip_reason = "linkonly"
-                error = "Gitee 归档下载需要登录验证，改为发送下载地址"
+                error = "源码归档链接需要登录验证，改为发送下载地址"
             if size > max_bytes:
                 status = "skipped"
                 error = f"文件大小 {format_size(size)} 超过上限 {format_size(max_bytes)}"
@@ -2342,7 +2364,7 @@ class GitHubDynamicsPlugin(Star):
         url = asset.get("browser_url") or asset.get("url") or ""
         if asset.get("skip_reason") == "linkonly":
             return (
-                f"📎 {name} 无法自动下载（Gitee 归档需要登录验证）\n"
+                f"📎 {name} 无法自动下载（源码归档需要登录验证）\n"
                 f"🔗 下载地址：{url}"
             )
         limit_text = format_size(self._download_max_bytes())
@@ -3482,7 +3504,7 @@ class GitHubDynamicsPlugin(Star):
 
     async def _cmd_help(self, event: AstrMessageEvent):
         help_text = (
-            "📦 GitHub Dynamics 插件 v0.1.17\n"
+            "📦 GitHub Dynamics 插件 v0.1.18\n"
             "命令格式：gh 子命令 [参数]\n\n"
             "可用子命令：\n"
             "👉subscribe 目标（简写 sub）    - 订阅目标\n"
@@ -3499,10 +3521,8 @@ class GitHubDynamicsPlugin(Star):
             "- 用户：CecilyGao\n"
             "- 仓库：octocat/Hello-World[:events]   (events可选 issues,commits,releases，默认 commits，多选用逗号分隔)\n"
             "- 自建实例：git.example.com/owner/repo 或 https://git.example.com/owner/repo\n"
-            "  （Gitea / Forgejo / Gogs 均可，自动使用 /api/v1 接口）\n"
+            "  （Gitea / Forgejo / Gogs 用 /api/v1，Gitee 用 /api/v5，自动探测）\n"
             "  （站点记录过一次后，只写 owner/repo 即可自动路由）\n"
-            "- Gitee：gitee.com/owner/repo 或 https://gitee.com/owner/repo\n"
-            "  （GitHub 上找不到时自动探测 gitee.com，排在 GitHub 之后、自建实例之前）\n"
             "- 项目：octocat/123 (即组织名/项目编号)\n\n"
             "示例：\n"
             "- gh check CecilyGao\n"
@@ -3510,8 +3530,8 @@ class GitHubDynamicsPlugin(Star):
             "- gh subscribe facebook/react:releases\n"
             "- gh subscribe AstrBotDevs/1\n"
             "- gh subscribe git.gtahub.st/TrustNo1/Darner:releases\n"
-            "- gh subscribe gitee.com/owner/repo:releases\n"
-            "\n数据来源：GitHub / Gitee / 自建 Gitea 兼容 API"
+            "- gh subscribe gitee.com/owner/repo:releases   (Gitee 走自建实例接口)\n"
+            "\n数据来源：GitHub / 自建 Gitea 兼容 API（Gitee 亦可用）"
         )
         yield event.plain_result(help_text)
 
