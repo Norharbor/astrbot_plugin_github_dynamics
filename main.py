@@ -98,7 +98,7 @@ def get_group_id_from_session(session: str) -> str:
     "astrbot_plugin_github_dynamics",
     "CecilyGao",
     "通过 GitHub API 监听用户动态、仓库(Issues/Commits/Releases)及组织项目动态，支持私有仓库，多会话独立订阅与定时推送",
-    "0.1.18",
+    "0.1.19",
     "https://github.com/Norharbor/astrbot_plugin_github_dynamics",
 )
 class GitHubDynamicsPlugin(Star):
@@ -3345,7 +3345,8 @@ class GitHubDynamicsPlugin(Star):
                 "已同步到插件设置；若刚退出免打扰时段，30 秒内会自动补发期间积压的更新。"
             )
 
-    async def _cmd_pushnow(self, event: AstrMessageEvent):
+    async def _cmd_pushnow(self, event: AstrMessageEvent, index: Optional[str] = None):
+        """gh pushnow [序号]：不带序号推送全部订阅，带序号只推送该订阅（序号同 gh list）。"""
         if not is_user_allowed(self, event):
             yield event.plain_result("❌ 你没有权限使用此指令")
             return
@@ -3363,10 +3364,27 @@ class GitHubDynamicsPlugin(Star):
         if not items:
             yield event.plain_result("当前会话没有任何订阅，请先使用 gh subscribe 添加订阅。")
             return
-        yield event.plain_result("🔄 正在获取已订阅目标的最新动态...")
+        targets = items
+        if index is not None:
+            try:
+                idx = int(index) - 1
+            except (TypeError, ValueError):
+                yield event.plain_result("❌ 序号必须为数字，用法：gh pushnow <序号>（序号见 gh list）")
+                return
+            if idx < 0 or idx >= len(items):
+                yield event.plain_result(
+                    f"❌ 序号超出范围，当前共有 {len(items)} 个订阅（序号见 gh list）"
+                )
+                return
+            targets = [items[idx]]
+            yield event.plain_result(
+                f"🔄 正在获取第 {idx + 1} 个订阅（{self._format_sub(targets[0])}）的最新动态..."
+            )
+        else:
+            yield event.plain_result("🔄 正在获取已订阅目标的最新动态...")
 
         msg_list = []
-        for sub in items:
+        for sub in targets:
             entries = await self._fetch_latest_entries_force(sub, include_download=True)
             if entries:
                 if sub["type"] == "user":
@@ -3394,7 +3412,11 @@ class GitHubDynamicsPlugin(Star):
                     "请稍后重试；也可用 gh check 单独查询某个目标。"
                 )
         else:
-            yield event.plain_result("✅ 所有订阅均无最新动态。")
+            yield event.plain_result(
+                "✅ 该订阅暂无最新动态。"
+                if index is not None
+                else "✅ 所有订阅均无最新动态。"
+            )
 
     def _batch_pushnow_messages(self, msg_list: List[str]) -> List[str]:
         """按配置的仓库数量分条，每条消息内部仍会按字节上限继续切分。"""
@@ -3504,7 +3526,7 @@ class GitHubDynamicsPlugin(Star):
 
     async def _cmd_help(self, event: AstrMessageEvent):
         help_text = (
-            "📦 GitHub Dynamics 插件 v0.1.18\n"
+            "📦 GitHub Dynamics 插件 v0.1.19\n"
             "命令格式：gh 子命令 [参数]\n\n"
             "可用子命令：\n"
             "👉subscribe 目标（简写 sub）    - 订阅目标\n"
@@ -3514,7 +3536,7 @@ class GitHubDynamicsPlugin(Star):
             "👉download 序号    - 重新下载并发送该订阅仓库最近一条 Release（需已订阅、总开关开）\n"
             "👉list    - 列出当前会话的订阅\n"
             "👉dnd [on|off]    - 免打扰总开关（与设置页共用；不带参数查看状态）\n"
-            "👉pushnow    - 在当前会话立即推送每个订阅的最新 1 条动态\n"
+            "👉pushnow [序号]    - 立即推送当前会话所有订阅（或指定序号，序号见 gh list）的最新 1 条动态\n"
             "👉check 目标    - 查询目标的最新动态（不订阅）\n"
             "👉help    - 显示本帮助\n\n"
             "目标格式：\n"
@@ -3586,7 +3608,8 @@ class GitHubDynamicsPlugin(Star):
             async for result in self._cmd_dnd(event, arg):
                 yield result
         elif subcmd in ["pushnow", "push"]:
-            async for result in self._cmd_pushnow(event):
+            index = args[0] if args else None
+            async for result in self._cmd_pushnow(event, index):
                 yield result
         elif subcmd in ["check", "chk"]:
             if not args:
