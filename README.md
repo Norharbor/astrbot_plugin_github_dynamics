@@ -34,7 +34,7 @@
 |--------|------|--------|------|
 | `github_token` | string | (空) | **必填**。GitHub Personal Access Token，需具有 `repo`、`read:org`、`user` 权限。 |
 | `poll_interval` | int | 1800 | 轮询间隔（秒），建议不低于 600。 |
-| `pushnow_batch_size` | int | 3 | `gh pushnow` 单条消息最多包含的仓库数，默认 3，超出自动分条发送。 |
+| `pushnow_batch_size` | int | 3 | `gh pushnow` 单条消息最多包含的仓库数，默认 3，超出自动分条发送。不带序号时若算下来会超过 2 条消息，则自动合并后再按 4000 字节上限分段。 |
 | `max_entries` | int | 3 | 每次推送每个订阅项最多显示的新动态条数，0 为不限制。 |
 | `timezone` | string | `Asia/Shanghai` | 显示动态时间所用的时区。 |
 | `at_enable` | bool | `false` | 是否在推送消息中 @ 对应的 QQ 号。 |
@@ -69,7 +69,7 @@
 | `gh subscribe`（简写 `gh sub`） | `gh subscribe 用户名`<br>`gh subscribe 仓库名:事件类型`<br>`gh subscribe 组织名/项目编号` | 在当前会话添加一个监听目标。<br>仓库事件类型可选：issues、commits、releases，默认为 commits。<br>组织项目编号可在项目 URL 中看到（如 org/5）。 |
 | `gh unsubscribe`（简写 `gh unsub`） | `gh unsubscribe 序号` | 取消当前会话中的某个订阅。序号通过 `gh list` 查看。 |
 | `gh list` | `gh list` | 列出当前会话的所有订阅及其序号。 |
-| `gh pushnow`（简写 `gh push`） | `gh pushnow` / `gh pushnow 序号` | `gh pushnow`：立即检查当前会话所有订阅，并推送每个订阅的最新 1 条动态（不等待轮询），每条消息默认最多 3 个仓库（`pushnow_batch_size`）。`gh pushnow 序号`：只推送 `gh list` 中该序号的订阅（不与其它订阅合并、不分条），序号通过 `gh list` 查看。下载订阅只发 Release 文本，不发附件。 |
+| `gh pushnow`（简写 `gh push`） | `gh pushnow` / `gh pushnow 序号` | `gh pushnow`：立即检查当前会话所有订阅，并推送每个订阅的最新 1 条动态（不等待轮询），每条消息默认最多 3 个仓库（`pushnow_batch_size`）；如果按此分组后预计要发出的消息超过 2 条，会自动合并成一条再按 4000 字节上限分段，尽量少发消息。`gh pushnow 序号`：只推送 `gh list` 中该序号的订阅（不与其它订阅合并、不分条），序号通过 `gh list` 查看。下载订阅只发 Release 文本，不发附件。 |
 | `gh dnd [on/off/status]` | `gh dnd on` | 免打扰总开关，与设置页 `dnd_enable` 共用；不带参数查看当前状态与时段。 |
 | `gh check` | `gh check 目标` | 临时查询指定目标的最新动态（不添加订阅），目标语法同 `gh subscribe`。 |
 | `gh setdownload`（简写 `gh setdl`） | `gh setdownload <序号\|作者/仓库>` | 开启/关闭当前会话对指定仓库 Releases 的下载推送，序号通过 `gh list` 查看。仅对仓库订阅生效；首次开启以当前最新 Release 为基线，不补历史。 |
@@ -121,7 +121,7 @@ gh dl gitee.com/owner/repo
 
 - 后台定时轮询（默认 1800 秒）所有会话的所有订阅，通过 GitHub API 获取新动态。
 
-- 发现新动态后，按订阅格式组装消息，推送到对应会话。用户也可手动使用 gh pushnow 立即推送每个订阅的最新 1 条动态，或用 `gh pushnow 序号` 只推送 `gh list` 中指定序号的订阅。
+- 发现新动态后，按订阅格式组装消息，推送到对应会话。用户也可手动使用 gh pushnow 立即推送每个订阅的最新 1 条动态（不带序号且预计超过 2 条消息时自动合并），或用 `gh pushnow 序号` 只推送 `gh list` 中指定序号的订阅。
 
 - 使用 gh unsubscribe 可删除不再需要的订阅。
 

@@ -15,7 +15,7 @@
     "description": "gh pushnow 单条消息的仓库数",
     "type": "int",
     "default": 3,
-    "hint": "默认 3；按仓库分条发送，避免一条消息过长被平台拦截"
+    "hint": "默认 3；按仓库分条发送，避免一条消息过长被平台拦截。不带序号时若预计超过 2 条消息，会自动合并成一条再按长度分段"
   },
   "download_push_enabled": {
     "description": "启用 Releases 附件下载推送（全局总开关）",

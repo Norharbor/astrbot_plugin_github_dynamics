@@ -44,6 +44,9 @@ DND_CATCHUP_CHUNK_LIMIT = 3000
 MESSAGE_MAX_BYTES = 4000
 MESSAGE_PART_INTERVAL = 0.8
 
+# gh pushnow 不带序号时：预计发出的消息超过该条数就自动合并成一条
+PUSHNOW_MERGE_OVER = 2
+
 DOWNLOAD_TICK_INTERVAL = 30
 
 MAX_SCAN_ENTRIES = 50
@@ -98,7 +101,7 @@ def get_group_id_from_session(session: str) -> str:
     "astrbot_plugin_github_dynamics",
     "CecilyGao",
     "通过 GitHub API 监听用户动态、仓库(Issues/Commits/Releases)及组织项目动态，支持私有仓库，多会话独立订阅与定时推送",
-    "0.1.19",
+    "0.1.20",
     "https://github.com/Norharbor/astrbot_plugin_github_dynamics",
 )
 class GitHubDynamicsPlugin(Star):
@@ -3398,6 +3401,9 @@ class GitHubDynamicsPlugin(Star):
 
         if msg_list:
             batches = self._batch_pushnow_messages(msg_list)
+            if index is None:
+                # 不带序号：预计发出的消息超过 PUSHNOW_MERGE_OVER 条时，自动合并后再按字节上限重新排版
+                batches = self._merge_pushnow_batches(msg_list, batches)
             failed = False
             for idx, full_msg in enumerate(batches):
                 ok = await self._send_message_with_mentions(session, full_msg)
@@ -3426,6 +3432,17 @@ class GitHubDynamicsPlugin(Star):
             text = "\n\n".join(msg_list[start:start + size])
             batches.append(self._ensure_blank_between_sections(text))
         return batches
+
+    def _merge_pushnow_batches(self, msg_list: List[str], batches: List[str]) -> List[str]:
+        """gh pushnow 不带序号时：预计要发出的消息超过 PUSHNOW_MERGE_OVER 条时，
+        自动把所有批次合并成一条，再交给 _split_message_bytes 按平台字节上限重新紧密排版。
+        未超过时保持按 pushnow_batch_size 分组不变。
+        """
+        total = sum(len(self._split_message_bytes(batch)) for batch in batches)
+        if total <= PUSHNOW_MERGE_OVER:
+            return batches
+        merged = self._ensure_blank_between_sections("\n\n".join(msg_list))
+        return [merged]
 
     async def _cmd_check(self, event: AstrMessageEvent, target: str):
         if not is_user_allowed(self, event):
@@ -3526,7 +3543,7 @@ class GitHubDynamicsPlugin(Star):
 
     async def _cmd_help(self, event: AstrMessageEvent):
         help_text = (
-            "📦 GitHub Dynamics 插件 v0.1.19\n"
+            "📦 GitHub Dynamics 插件 v0.1.20\n"
             "命令格式：gh 子命令 [参数]\n\n"
             "可用子命令：\n"
             "👉subscribe 目标（简写 sub）    - 订阅目标\n"
@@ -3536,7 +3553,7 @@ class GitHubDynamicsPlugin(Star):
             "👉download 序号    - 重新下载并发送该订阅仓库最近一条 Release（需已订阅、总开关开）\n"
             "👉list    - 列出当前会话的订阅\n"
             "👉dnd [on|off]    - 免打扰总开关（与设置页共用；不带参数查看状态）\n"
-            "👉pushnow [序号]    - 立即推送当前会话所有订阅（或指定序号，序号见 gh list）的最新 1 条动态\n"
+            "👉pushnow [序号]    - 立即推送当前会话所有订阅（或指定序号，序号见 gh list）的最新 1 条动态（不带序号超过 2 条自动合并）\n"
             "👉check 目标    - 查询目标的最新动态（不订阅）\n"
             "👉help    - 显示本帮助\n\n"
             "目标格式：\n"
