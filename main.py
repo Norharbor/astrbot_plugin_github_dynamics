@@ -6,6 +6,7 @@ import time
 import hashlib
 from datetime import datetime, timezone
 from typing import List, Optional, Tuple, Dict, Any
+from urllib.parse import urlsplit
 
 try:
     from zoneinfo import ZoneInfo
@@ -101,7 +102,7 @@ def get_group_id_from_session(session: str) -> str:
     "astrbot_plugin_github_dynamics",
     "CecilyGao",
     "通过 GitHub API 监听用户动态、仓库(Issues/Commits/Releases)及组织项目动态，支持私有仓库，多会话独立订阅与定时推送",
-    "0.1.20",
+    "0.1.21",
     "https://github.com/Norharbor/astrbot_plugin_github_dynamics",
 )
 class GitHubDynamicsPlugin(Star):
@@ -145,6 +146,8 @@ class GitHubDynamicsPlugin(Star):
         # 自建实例（Gitea 等）专用会话：不携带 GitHub Token
         self._custom_session: Optional[aiohttp.ClientSession] = None
         self._invalid_repos: set = set()
+        # 被 DMCA 下架（HTTP 451）的仓库标识（小写：GitHub 为 owner/repo，自建实例为 host/owner/repo）
+        self._dmca_repos: set = set()
         # 免打扰期间积压的仓库失效通知（结束后统一发送）
         self._invalid_repo_pending: List[Dict[str, Any]] = []
         self._known_hosts: List[str] = []
@@ -620,6 +623,13 @@ class GitHubDynamicsPlugin(Star):
                     if not quiet_404:
                         logger.warning(f"[GitHubDynamics] API 404: {url}")
                     return None
+                if resp.status == 451:
+                    # GitHub 对 DMCA 下架的仓库返回 451：记录仓库，交由 _repo_exists 确认后取消订阅
+                    ident = self._mark_repo_dmca_from_url(url)
+                    logger.warning(
+                        f"[GitHubDynamics] 仓库 {ident or url} 已被 DMCA 下架（HTTP 451）: {url}"
+                    )
+                    return None
                 if resp.status != 200:
                     logger.warning(f"[GitHubDynamics] API 请求失败: {url} -> HTTP {resp.status}")
                     return None
@@ -630,7 +640,7 @@ class GitHubDynamicsPlugin(Star):
             return None
 
     async def _repo_exists(self, repo: str) -> Optional[bool]:
-        """探测仓库是否可访问：True 存在、False 明确 404、None 网络等未知错误。"""
+        """探测仓库是否可访问：True 存在、False 明确 404 或 451（DMCA 下架）、None 网络等未知错误。"""
         host, owner, name = self._split_repo_spec(repo)
         if not owner or not name:
             return None
@@ -665,6 +675,10 @@ class GitHubDynamicsPlugin(Star):
                     if resp.status == 404:
                         saw_404 = True
                         continue
+                    if resp.status == 451:
+                        # 451 = 因法律原因不可用（DMCA 下架）：按「仓库已失效」处理，由调用方取消订阅
+                        self._mark_repo_dmca(repo)
+                        return False
                     if probing and resp.status in (401, 403, 405):
                         # 接口版本不对时常见 401/403（如 Gitee 的 /api/v1），换下一个基址
                         continue
@@ -850,8 +864,47 @@ class GitHubDynamicsPlugin(Star):
                     routes[key_s] = value_s
         self._repo_routes = routes
 
+    # ------------------------- DMCA（HTTP 451）仓库 -------------------------
+    @staticmethod
+    def _repo_identity(repo: str) -> str:
+        """仓库标识（小写）：GitHub 为 owner/repo，自建实例为 host/owner/repo。"""
+        return (repo or "").strip().strip("/").lower()
+
+    def _mark_repo_dmca(self, repo: str):
+        ident = self._repo_identity(repo)
+        if ident:
+            self._dmca_repos.add(ident)
+
+    def _is_repo_dmca(self, repo: str) -> bool:
+        return self._repo_identity(repo) in self._dmca_repos
+
+    def _mark_repo_dmca_from_url(self, url: str) -> str:
+        """从 /repos/{owner}/{name}/... 接口地址识别被 DMCA 下架的仓库，返回仓库标识。"""
+        match = re.search(r"/repos/([^/?#]+)/([^/?#]+)", url or "")
+        if not match:
+            return ""
+        try:
+            host = (urlsplit(url).hostname or "").lower()
+        except Exception:
+            host = ""
+        owner, name = match.group(1), match.group(2)
+        if host in GITHUB_HOSTS:
+            ident = f"{owner}/{name}"
+        elif host:
+            ident = f"{host}/{owner}/{name}"
+        else:
+            return ""
+        self._mark_repo_dmca(ident)
+        return ident
+
+    def _repo_gone_reply_text(self, repo: str) -> str:
+        """手动指令命中已失效仓库时的回复文案：DMCA 用专门提示，其余仍提示 404。"""
+        if self._is_repo_dmca(repo):
+            return self._invalid_repo_notice_text(repo)
+        return f"❌ {repo} 仓库已无效（404）"
+
     async def _handle_invalid_repo(self, repo: str):
-        """仓库 404：取消所有会话对它的订阅、清理下载状态，并各通知一次。"""
+        """仓库 404 或 451（DMCA 下架）：取消所有会话对它的订阅、清理下载状态，并各通知一次。"""
         if repo in self._invalid_repos:
             return
         self._invalid_repos.add(repo)
@@ -871,9 +924,14 @@ class GitHubDynamicsPlugin(Star):
         if not affected:
             return
         self._sync_subscriptions_to_config()
-        logger.warning(
-            f"[GitHubDynamics] 仓库 {repo} 返回 404，已自动取消 {len(affected)} 个会话的订阅"
-        )
+        if self._is_repo_dmca(repo):
+            logger.warning(
+                f"[GitHubDynamics] 仓库 {repo} 因 DMCA 被下架（HTTP 451），已自动取消 {len(affected)} 个会话的订阅"
+            )
+        else:
+            logger.warning(
+                f"[GitHubDynamics] 仓库 {repo} 返回 404，已自动取消 {len(affected)} 个会话的订阅"
+            )
         text = self._invalid_repo_notice_text(repo)
         queued = self._is_dnd_active()
         for session in affected:
@@ -898,7 +956,9 @@ class GitHubDynamicsPlugin(Star):
             )
 
     def _invalid_repo_notice_text(self, repo: str) -> str:
-        """仓库失效通知：<作者>/<仓库> 在 <几月几日几时几分> 失效，自动取消订阅。"""
+        """仓库失效通知：DMCA 下架用专门文案，其余提示 <作者>/<仓库> 在 <几月几日几时几分> 失效。"""
+        if self._is_repo_dmca(repo):
+            return f"❌ {repo} 仓库已被DMCA，自动取消订阅"
         now = self._now_local()
         return (
             f"❌ {repo} 在 {now.month}月{now.day}日 "
@@ -2891,6 +2951,9 @@ class GitHubDynamicsPlugin(Star):
                 events["commits"] = True
             resolved = await self._resolve_repo_spec(repo_spec)
             if not resolved:
+                if self._is_repo_dmca(repo_spec):
+                    yield event.plain_result(f"❌ {repo_spec} 仓库已被DMCA，无法订阅")
+                    return
                 yield event.plain_result(
                     f"❌ 找不到仓库 {repo_spec}：GitHub 上不存在，已记录的自建实例也没有它。\n"
                     "自建实例可写 host/owner/repo 或完整地址，也可在插件配置 custom_hosts 中填入站点地址"
@@ -3102,7 +3165,7 @@ class GitHubDynamicsPlugin(Star):
         if entries is None:
             if await self._repo_exists(repo) is False:
                 await self._handle_invalid_repo(repo)
-                yield event.plain_result(f"❌ {repo} 仓库已无效（404）")
+                yield event.plain_result(self._repo_gone_reply_text(repo))
             else:
                 yield event.plain_result("❌ 获取 Release 失败，请检查仓库地址、token 权限或网络后重试。")
             return
@@ -3476,6 +3539,9 @@ class GitHubDynamicsPlugin(Star):
         if check_repo:
             resolved = await self._resolve_repo_spec(check_repo)
             if not resolved:
+                if self._is_repo_dmca(check_repo):
+                    yield event.plain_result(f"❌ {check_repo} 仓库已被DMCA，无法查询")
+                    return
                 yield event.plain_result(
                     f"❌ 找不到仓库 {check_repo}：GitHub 上不存在，已记录的自建实例也没有它"
                 )
@@ -3509,7 +3575,7 @@ class GitHubDynamicsPlugin(Star):
                         if entry:
                             all_entries.append(entry)
             if repo_part in self._invalid_repos:
-                yield event.plain_result(f"❌ {repo_part} 仓库已无效（404）")
+                yield event.plain_result(self._repo_gone_reply_text(repo_part))
                 return
             if all_entries:
                 unique = {e["id"]: e for e in all_entries}.values()
@@ -3543,7 +3609,7 @@ class GitHubDynamicsPlugin(Star):
 
     async def _cmd_help(self, event: AstrMessageEvent):
         help_text = (
-            "📦 GitHub Dynamics 插件 v0.1.20\n"
+            "📦 GitHub Dynamics 插件 v0.1.21\n"
             "命令格式：gh 子命令 [参数]\n\n"
             "可用子命令：\n"
             "👉subscribe 目标（简写 sub）    - 订阅目标\n"
