@@ -1,6 +1,6 @@
 # 更新日志
 
-## [Unreleased]
+## [0.3.0] - 2026-12-27
 
 ### 修复
 - 用户动态 PushEvent 适配 GitHub 现行 events 接口（payload 不再带 commits 列表）：改为显示「推送了代码到 <分支>（before → head）」并附 head 短 SHA；旧格式带 commits 的 payload 仍按提交数展示。
