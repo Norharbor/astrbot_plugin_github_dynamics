@@ -12,7 +12,7 @@ class RepoSmokeTests(unittest.TestCase):
     def test_schema_is_valid_json(self):
         data = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
         self.assertIsInstance(data, dict)
-        for key in ("github_token", "download_push_enabled", "download_prerelease", "message_style"):
+        for key in ("github_token", "download_push_enabled", "poll_interval"):
             self.assertIn(key, data)
 
     def test_metadata_version_format(self):
