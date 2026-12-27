@@ -1,5 +1,10 @@
 # 更新日志
 
+## [Unreleased]
+
+### 优化
+- 精简 AstrBot 设置页里 `download_prerelease` 与 `message_style` 两个新选项的标题、选项名与提示文案。
+
 ## [0.2.0] - 2026-12-27
 
 ### 新增
