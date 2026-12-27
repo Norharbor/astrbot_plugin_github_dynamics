@@ -1,5 +1,18 @@
 # 更新日志
 
+## [Unreleased]
+
+### 修复
+- 用户动态 PushEvent 适配 GitHub 现行 events 接口（payload 不再带 commits 列表）：改为显示「推送了代码到 <分支>（before → head）」并附 head 短 SHA；旧格式带 commits 的 payload 仍按提交数展示。
+- `gh check 仓库:issues,commits` 多事件查询改为先合并按时间排序再取 `max_entries`，不再被先处理的 issues 占满而看不到 commits / releases。
+- `issues` 事件过滤 Pull Request（GitHub `/issues` 接口会混入 PR），只推送真正的 Issue；订阅轮询、`gh check`、`gh pushnow` 与初始游标一致生效。
+- Issue / Release 文本推送的正文摘要压成单行，不再因多行 body 打乱消息排版。
+- 组织项目 V2：修正订阅后的初始游标（原先把没有 `raw_updated_at` 的原始 item 当游标，恒为 `2000-01-01T00:00:00Z`，新订阅就会回填旧卡片）；增量结果超限时改为保留最新 N 条（原先取到最旧 N 条）。
+- 组织项目 V2：去掉项目更新行末尾重复的零宽字符；Draft Issue 标题不再多一个空格，并显示草稿创建者（GraphQL 增加 `creator` 字段）。
+
+### 变更
+- Release 标题改为只写版本号（如 `v0.3.0`），`auto-release.yml` / `release.yml` 同步修改。
+
 ## [0.2.1] - 2026-12-27
 
 ### 优化

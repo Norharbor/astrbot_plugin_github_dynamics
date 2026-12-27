@@ -501,8 +501,16 @@ class GitHubDynamicsPlugin(Star):
                     cursor = self._extract_cursor_from_entry(latest, ev_type) if latest else "__EMPTY__"
                     await self._set_cursor(session, sub, cursor, ev_type)
             else:
-                latest = await self._fetch_latest_project_item(sub["org"], sub["number"])
-                cursor = latest.get("raw_updated_at", "2000-01-01T00:00:00Z") if latest else "__EMPTY__"
+                # 项目 V2 的 raw item 没有 raw_updated_at（只有 updatedAt），
+                # 需要先构造成 entry 再取「最后活动时间」作为初始游标；
+                # 否则会落到 2000-01-01 默认值，导致刚订阅就回填旧卡片。
+                items = await self._fetch_project_items(sub["org"], sub["number"], first=MAX_SCAN_ENTRIES)
+                cursor = "__EMPTY__"
+                for item in items or []:
+                    entry = await self._build_project_entry_dict(item, sub["org"], sub["number"])
+                    if entry:
+                        cursor = self._extract_cursor_from_entry(entry, "project")
+                        break
                 await self._set_cursor(session, sub, cursor)
             logger.info(f"[GitHubDynamics] 初始化游标成功: {self._get_cursor_key(session, sub)}")
         except Exception as e:
@@ -1078,15 +1086,34 @@ class GitHubDynamicsPlugin(Star):
         updates = []
 
         if event_type == "PushEvent":
-            commits = payload.get("commits", [])
-            cnt = len(commits)
-            content = f"推送了 {cnt} 个提交"
-            for commit in commits[:3]:
-                sha = commit.get("sha", "")[:7]
-                msg = commit.get("message", "").splitlines()[0][:60]
-                updates.append(f"📌 {sha}: {msg}")
-            if cnt > 3:
-                updates.append(f"... 还有 {cnt-3} 个提交")
+            commits = payload.get("commits") or []
+            ref_name = str(payload.get("ref") or "")
+            short_ref = ref_name.replace("refs/heads/", "").replace("refs/tags/", "tag:")
+            head_sha = str(payload.get("head") or "")
+            before_sha = str(payload.get("before") or "")
+            if commits:
+                cnt = len(commits)
+                content = f"推送了 {cnt} 个提交"
+                if short_ref:
+                    content += f"到 {short_ref}"
+                for commit in commits[:3]:
+                    sha = str(commit.get("sha") or "")[:7]
+                    msg = str(commit.get("message") or "").splitlines()[0][:60] if commit.get("message") else ""
+                    updates.append(f"📌 {sha}: {msg}" if msg else f"📌 {sha}")
+                if cnt > 3:
+                    updates.append(f"... 还有 {cnt-3} 个提交")
+            else:
+                # GitHub 现行的 /users/{username}/events 里 PushEvent 的 payload
+                # 只有 before/head/push_id/ref/repository_id（没有 commits 列表），
+                # 所以用 ref 与 head 概括这次推送。
+                content = f"推送了代码到 {short_ref}" if short_ref else "推送了代码"
+                if head_sha:
+                    short_head = head_sha[:7]
+                    if before_sha and set(before_sha) != {"0"}:
+                        content += f"（{before_sha[:7]} → {short_head}）"
+                    else:
+                        content += f"（{short_head}）"
+                    updates.append(f"📌 {short_head}")
         elif event_type == "IssuesEvent":
             action = payload.get("action", "")
             issue = payload.get("issue", {})
@@ -1138,8 +1165,11 @@ class GitHubDynamicsPlugin(Star):
 
     # ========================= 仓库动态 =========================
     async def _fetch_latest_repo_entry(self, repo: str, event_type: str) -> Optional[Dict]:
-        url = self._build_repo_api_url(repo, event_type, per_page=1)
+        per_page = MAX_SCAN_ENTRIES if event_type == "issues" else 1
+        url = self._build_repo_api_url(repo, event_type, per_page=per_page)
         data = await self._rest_api_get(url)
+        if data and event_type == "issues":
+            data = self._filter_issue_items(data)
         if data:
             return await self._build_repo_entry_dict(data[0], event_type, repo=repo)
         return None
@@ -1151,6 +1181,8 @@ class GitHubDynamicsPlugin(Star):
             if await self._repo_exists(repo) is False:
                 await self._handle_invalid_repo(repo)
             return [], last_cursor
+        if event_type == "issues":
+            items = self._filter_issue_items(items)
         if not items:
             return [], last_cursor
 
@@ -1195,6 +1227,23 @@ class GitHubDynamicsPlugin(Star):
                 return f"{base}/releases?limit={per_page}"
         raise ValueError(f"Unknown event_type: {event_type}")
 
+    @staticmethod
+    def _single_line(text: Any, limit: int = 200) -> str:
+        """把多行正文压成单行，避免破坏推送消息的缩进与分节格式。"""
+        return " ".join(str(text or "").split())[:limit]
+
+    @staticmethod
+    def _filter_issue_items(items: List[Dict]) -> List[Dict]:
+        """GitHub 的 /issues 接口会同时返回 Pull Request；issues 事件只保留真正的 Issue。"""
+        result = []
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            if item.get("pull_request"):
+                continue
+            result.append(item)
+        return result
+
     async def _build_repo_entry_dict(self, raw: Dict, event_type: str, repo: str = "") -> Dict:
         if event_type == "issues":
             is_github = str(raw.get("html_url") or "").startswith("https://github.com/")
@@ -1222,7 +1271,7 @@ class GitHubDynamicsPlugin(Star):
                 "title": f"[Issue] #{raw['number']}: {raw['title']}",
                 "link": raw["html_url"],
                 "published": self._convert_time(raw["created_at"]),
-                "content": (raw.get("body") or "")[:200],
+                "content": self._single_line(raw.get("body"), 200),
                 "updates": updates,
                 "id": str(raw["id"]),
                 "type": "issue",
@@ -1257,7 +1306,7 @@ class GitHubDynamicsPlugin(Star):
                 "title": f"[Release] {raw['tag_name']}: {raw.get('name') or raw['tag_name']}",
                 "link": link,
                 "published": self._convert_time(raw.get("published_at") or raw["created_at"]),
-                "content": (raw.get("body") or "")[:200],
+                "content": self._single_line(raw.get("body"), 200),
                 "updates": updates,
                 "id": str(raw["id"]),
                 "type": "release",
@@ -1343,6 +1392,7 @@ class GitHubDynamicsPlugin(Star):
                                 }
                                 ... on DraftIssue {
                                     id title bodyText createdAt updatedAt
+                                    creator { login ... on User { name } }
                                 }
                             }
                         }
@@ -1382,9 +1432,12 @@ class GitHubDynamicsPlugin(Star):
                 if entry_time > max_time:
                     max_time = entry_time
 
+        # items 按 item.updatedAt 排序；这里按真实最后活动时间(raw_updated_at)重排，
+        # 超限时保留最新的 limit 条（原来 [-limit:] 取到的是最旧的）。
+        new_entries.sort(key=lambda x: x.get("raw_updated_at", ""), reverse=True)
         limit = self._effective_max_entries()
         if limit > 0 and len(new_entries) > limit:
-            new_entries = new_entries[-limit:]
+            new_entries = new_entries[:limit]
 
         return new_entries, max_time
 
@@ -1437,7 +1490,7 @@ class GitHubDynamicsPlugin(Star):
                     c_author_display = self._format_user_display(c_author_obj)
                     c_author_login, _ = self._extract_login_name_from_user(c_author_obj)
                     snippet = (c.get("bodyText", "") or "").replace("\n", " ")[:200]
-                    updates.append(f"💬 评论：{c_author_display}：{snippet}‎")
+                    updates.append(f"💬 评论：{c_author_display}：{snippet}")
                     if c_author_login:
                         actors.add(c_author_login)
                     valid_times.append(c_time)
@@ -1453,21 +1506,21 @@ class GitHubDynamicsPlugin(Star):
                     e_actor_display = self._format_user_display(e_actor_obj)
                     e_actor_login, _ = self._extract_login_name_from_user(e_actor_obj)
                     if e_type == "ClosedEvent":
-                        updates.append(f"🔒 关闭了卡片：{e_actor_display}‎")
+                        updates.append(f"🔒 关闭了卡片：{e_actor_display}")
                         if e_actor_login:
                             actors.add(e_actor_login)
                     elif e_type == "ReopenedEvent":
-                        updates.append(f"🔓 重新打开了卡片：{e_actor_display}‎")
+                        updates.append(f"🔓 重新打开了卡片：{e_actor_display}")
                         if e_actor_login:
                             actors.add(e_actor_login)
                     elif e_type == "MergedEvent":
-                        updates.append(f"🎉 合并了 PR：{e_actor_display}‎")
+                        updates.append(f"🎉 合并了 PR：{e_actor_display}")
                         if e_actor_login:
                             actors.add(e_actor_login)
                     elif e_type == "AssignedEvent":
                         assignee_obj = evt.get("assignee") or {}
                         assignee_display = self._format_user_display(assignee_obj)
-                        updates.append(f"👤 指派给了：{assignee_display}‎")
+                        updates.append(f"👤 指派给了：{assignee_display}")
                     valid_times.append(e_time)
 
             if not updates and last_cursor and last_cursor != "__EMPTY__":
@@ -1476,8 +1529,11 @@ class GitHubDynamicsPlugin(Star):
         elif typename == "DraftIssue":
             item_type = "Draft Issue"
             number_str = ""
+            creator_obj = content.get("creator") or {}
+            author_display = self._format_user_display(creator_obj)
+            author_login, _ = self._extract_login_name_from_user(creator_obj)
             if is_new(content_created_at):
-                updates.append(f"🆕 新建草稿卡片：{author_display}‎")
+                updates.append(f"🆕 新建草稿卡片：{author_display}")
         else:
             item_type = "Card"
             number_str = ""
@@ -1487,8 +1543,9 @@ class GitHubDynamicsPlugin(Star):
         last_active_time = max(valid_times) if valid_times else (content_updated_at or item_updated_at or content_created_at)
         primary_actor = list(actors)[0] if actors else author_login
 
+        title_text = f"[{item_type} {number_str}] {title}" if number_str else f"[{item_type}] {title}"
         return {
-            "title": f"[{item_type} {number_str}] {title}".replace("[] ", ""),
+            "title": title_text,
             "link": url,
             "published": self._convert_time(last_active_time),
             "raw_updated_at": last_active_time,
@@ -2824,12 +2881,15 @@ class GitHubDynamicsPlugin(Star):
                     # 自动推送时下载订阅的 Release 统一由下载队列发送「描述 + 文件」；
                     # gh pushnow 手动查询则包含最新 Release 文本（不触发下载）
                     continue
-                url = self._build_repo_api_url(sub["repo"], ev_type, per_page=self.max_entries or 10)
+                per_page = MAX_SCAN_ENTRIES if ev_type == "issues" else (self.max_entries or 10)
+                url = self._build_repo_api_url(sub["repo"], ev_type, per_page=per_page)
                 items = await self._rest_api_get(url, quiet_404=True)
                 if items is None:
                     if await self._repo_exists(sub["repo"]) is False:
                         await self._handle_invalid_repo(sub["repo"])
                     continue
+                if items and ev_type == "issues":
+                    items = self._filter_issue_items(items)
                 if items:
                     for item in items[: self.max_entries or 10]:
                         entry = await self._build_repo_entry_dict(item, ev_type, repo=sub["repo"])
@@ -3638,12 +3698,15 @@ class GitHubDynamicsPlugin(Star):
             all_entries = []
             for ev_type in enabled_events:
                 yield event.plain_result(f"🔄 正在查询仓库 {repo_part} 的 {ev_type} ...")
-                url = self._build_repo_api_url(repo_part, ev_type, per_page=self.max_entries or 10)
+                per_page = MAX_SCAN_ENTRIES if ev_type == "issues" else (self.max_entries or 10)
+                url = self._build_repo_api_url(repo_part, ev_type, per_page=per_page)
                 items = await self._rest_api_get(url, quiet_404=True)
                 if items is None:
                     if await self._repo_exists(repo_part) is False:
                         await self._handle_invalid_repo(repo_part)
                     continue
+                if items and ev_type == "issues":
+                    items = self._filter_issue_items(items)
                 if items:
                     for item in items[: self.max_entries or 10]:
                         entry = await self._build_repo_entry_dict(item, ev_type, repo=repo_part)
@@ -3654,8 +3717,8 @@ class GitHubDynamicsPlugin(Star):
                 return
             if all_entries:
                 unique = {e["id"]: e for e in all_entries}.values()
-                limited = list(unique)[: self.max_entries or 10]
-                limited.sort(key=lambda x: x.get("published", ""), reverse=True)
+                ordered = sorted(unique, key=lambda x: x.get("published", ""), reverse=True)
+                limited = ordered[: self.max_entries or 10]
                 msg = self._format_repo_entries(repo_part, enabled_events, limited)
                 await self._send_message_with_mentions(session, msg)
             else:

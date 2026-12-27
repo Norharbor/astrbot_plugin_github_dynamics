@@ -74,7 +74,7 @@
 
 | 命令 | 用法 | 说明 |
 |------|------|------|
-| `gh subscribe`（简写 `gh sub`） | `gh subscribe 用户名`<br>`gh subscribe 仓库名:事件类型`<br>`gh subscribe 组织名/项目编号` | 在当前会话添加一个监听目标。<br>仓库事件类型可选：issues、commits、releases，默认为 commits。<br>组织项目编号可在项目 URL 中看到（如 org/5）。 |
+| `gh subscribe`（简写 `gh sub`） | `gh subscribe 用户名`<br>`gh subscribe 仓库名:事件类型`<br>`gh subscribe 组织名/项目编号` | 在当前会话添加一个监听目标。<br>仓库事件类型可选：issues、commits、releases，默认为 commits。<br>`issues` 事件只推送新建的 Issue（GitHub `/issues` 返回的 Pull Request 会被过滤）。<br>组织项目编号可在项目 URL 中看到（如 org/5）。 |
 | `gh unsubscribe`（简写 `gh unsub`） | `gh unsubscribe 序号` | 取消当前会话中的某个订阅。序号通过 `gh list` 查看。 |
 | `gh list` | `gh list` | 列出当前会话的所有订阅及其序号。 |
 | `gh pushnow`（简写 `gh push`） | `gh pushnow` / `gh pushnow 序号` | 立即检查并推送每个订阅的最新 1 条动态（不等待轮询）。**免打扰时段也可以使用**：会越过免打扰直接推送，推送成功后把这批订阅的游标推进到当前最新，清除免打扰期间积累的待推送并重新累计，免打扰结束时不会重复补发。`gh pushnow` 每条消息默认最多 3 个仓库（`pushnow_batch_size`），若分组后预计超过 2 条消息，会自动合并成一条再按 4000 字节上限分段；`gh pushnow 序号` 只推送 `gh list` 中该序号的订阅（不合并、不分条）。下载订阅只发 Release 文本，不发附件；消息详略由 `message_style` 控制。 |

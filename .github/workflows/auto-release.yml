@@ -117,7 +117,7 @@ jobs:
         run: |
           set -euo pipefail
           TAG="v${{ steps.bump.outputs.new_version }}"
-          TITLE="GitHub Dynamics 插件 ${TAG}"
+          TITLE="${TAG}"
           python scripts/render_release_body.py "${{ steps.bump.outputs.new_version }}" > release-body.md
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.zip dist/SHA256SUMS.txt --clobber

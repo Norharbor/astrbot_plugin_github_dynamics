@@ -606,6 +606,305 @@ class PushnowDndTests(BasePluginTest):
         self.assertEqual(len(ctx.sent), 1)
         self.assertEqual(plugin.kv.get(plugin._get_cursor_key(SESSION, sub)), "777")
         self.assertNotIn(plugin._get_cursor_key(SESSION, other), plugin.kv)
+class BugFixTests(BasePluginTest):
+    """0.3.0 修复的回归用例。"""
+
+    @staticmethod
+    def _issue_raw(i, number, created="2026-01-02T00:00:00Z", body="body", **extra):
+        d = {
+            "id": i,
+            "number": number,
+            "title": f"issue {number}",
+            "html_url": f"https://github.com/o/r/issues/{number}",
+            "created_at": created,
+            "state": "open",
+            "body": body,
+            "user": {"login": ""},
+        }
+        d.update(extra)
+        return d
+
+    @staticmethod
+    def _commit_raw(sha, msg, date):
+        return {
+            "sha": sha,
+            "html_url": f"https://github.com/o/r/commit/{sha}",
+            "commit": {"message": msg, "committer": {"date": date}},
+        }
+
+    @staticmethod
+    def _project_item(pid, updated_at, title, typename="Issue", number=1, created="2026-12-20T00:00:00Z", extra=None):
+        content = {
+            "__typename": typename,
+            "id": "c_" + pid,
+            "title": title,
+            "url": f"https://github.com/o/r/issues/{number}",
+            "bodyText": "b",
+            "createdAt": created,
+            "updatedAt": updated_at,
+        }
+        if typename != "DraftIssue":
+            content.update(
+                {
+                    "number": number,
+                    "state": "OPEN",
+                    "author": {"login": "alice", "name": "Alice"},
+                    "assignees": {"nodes": []},
+                    "comments": {"nodes": []},
+                    "timelineItems": {"nodes": []},
+                }
+            )
+        if extra:
+            content.update(extra)
+        return {"id": pid, "createdAt": created, "updatedAt": updated_at, "content": content}
+
+    # ---------- PushEvent ----------
+    def test_pushevent_new_payload_uses_ref_and_head(self):
+        p, _ = self.make_plugin()
+        p._user_name_cache["alice"] = "Alice"
+        ev = {
+            "type": "PushEvent",
+            "repo": {"name": "alice/repo"},
+            "created_at": "2026-12-27T10:00:00Z",
+            "payload": {
+                "before": "1" * 40,
+                "head": "2" * 40,
+                "push_id": 1,
+                "ref": "refs/heads/master",
+                "repository_id": 1,
+            },
+        }
+        entry = asyncio.run(p._build_user_entry_dict(ev, "alice"))
+        self.assertIn("推送了代码到 master", entry["content"])
+        self.assertIn("1111111 → 2222222", entry["content"])
+        self.assertIn("📌 2222222", entry["updates"])
+        self.assertNotIn("0 个提交", entry["content"])
+        # before 全为 0（新分支）时不显示箭头
+        ev["payload"]["before"] = "0" * 40
+        entry2 = asyncio.run(p._build_user_entry_dict(ev, "alice"))
+        self.assertNotIn("→", entry2["content"])
+        self.assertIn("（2222222）", entry2["content"])
+
+    def test_pushevent_old_payload_with_commits_still_works(self):
+        p, _ = self.make_plugin()
+        p._user_name_cache["alice"] = "Alice"
+        ev = {
+            "type": "PushEvent",
+            "repo": {"name": "alice/repo"},
+            "created_at": "2026-12-27T10:00:00Z",
+            "payload": {
+                "ref": "refs/heads/main",
+                "commits": [
+                    {"sha": "a" * 40, "message": "c1"},
+                    {"sha": "b" * 40, "message": "c2"},
+                    {"sha": "c" * 40, "message": "c3"},
+                    {"sha": "d" * 40, "message": "c4"},
+                ],
+            },
+        }
+        entry = asyncio.run(p._build_user_entry_dict(ev, "alice"))
+        self.assertEqual(entry["content"], "推送了 4 个提交到 main")
+        self.assertEqual(sum(1 for u in entry["updates"] if u.startswith("📌")), 3)
+        self.assertIn("... 还有 1 个提交", entry["updates"])
+
+    # ---------- gh check 多事件排序 ----------
+    def test_check_repo_merges_event_types_by_time(self):
+        p, ctx = self.make_plugin(max_entries=3)
+
+        async def fake_repo_exists(repo):
+            return True
+
+        p._repo_exists = fake_repo_exists
+        issues = [
+            self._issue_raw(101, 1, "2026-01-02T00:00:00Z"),
+            self._issue_raw(102, 2, "2026-01-01T00:00:00Z"),
+            self._issue_raw(103, 3, "2025-12-30T00:00:00Z"),
+        ]
+        commits = [
+            self._commit_raw("b" * 40, "newest commit", "2026-01-04T00:00:00Z"),
+            self._commit_raw("a" * 40, "old commit", "2025-12-31T00:00:00Z"),
+        ]
+
+        async def fake_rest(url, quiet_404=False):
+            if "/issues?" in url:
+                return list(issues)
+            if "/commits?" in url:
+                return list(commits)
+            return []
+
+        p._rest_api_get = fake_rest
+        ev = FakeEvent()
+
+        async def go():
+            return [x async for x in p._cmd_check(ev, "owner/repo:issues,commits")]
+
+        asyncio.run(go())
+        text = chain_text(ctx.sent[-1][1])
+        self.assertIn("[Commit]", text)
+        self.assertIn("[Issue]", text)
+        self.assertIn("newest commit", text)
+
+    # ---------- issues 过滤 PR ----------
+    def test_issue_items_filter_out_pull_requests(self):
+        p, _ = self.make_plugin()
+        pr = self._issue_raw(201, 7, pull_request={"url": "https://api.github.com/..."})
+        item = self._issue_raw(202, 8)
+        self.assertEqual([x["id"] for x in p._filter_issue_items([pr, item])], [202])
+
+        async def fake_rest(url, quiet_404=False):
+            return [dict(pr), dict(item)]
+
+        p._rest_api_get = fake_rest
+        news, cur = asyncio.run(p._fetch_new_repo_entries("o/r", "issues", "0"))
+        self.assertEqual([e["title"] for e in news], ["[Issue] #8: issue 8"])
+        self.assertEqual(cur, "202")
+        latest = asyncio.run(p._fetch_latest_repo_entry("o/r", "issues"))
+        self.assertIn("#8", latest["title"])
+
+    # ---------- 正文压单行 ----------
+    def test_issue_and_release_body_newlines_are_collapsed(self):
+        p, _ = self.make_plugin()
+        issue_raw = self._issue_raw(1, 2, body="line1\nline2\n\n  line3  ")
+        e1 = asyncio.run(p._build_repo_entry_dict(issue_raw, "issues"))
+        self.assertNotIn("\n", e1["content"])
+        self.assertIn("line1 line2 line3", e1["content"])
+        rel_raw = {
+            "id": 5,
+            "tag_name": "v1.0.0",
+            "name": "R",
+            "html_url": "https://github.com/o/r/releases/tag/v1.0.0",
+            "published_at": "2026-01-02T00:00:00Z",
+            "body": "a\nb\r\nc",
+        }
+        e2 = asyncio.run(p._build_repo_entry_dict(rel_raw, "releases"))
+        self.assertNotIn("\n", e2["content"])
+        self.assertIn("a b c", e2["content"])
+
+    # ---------- 项目 V2 ----------
+    def test_project_initial_cursor_uses_latest_activity(self):
+        p, _ = self.make_plugin()
+        items = [
+            self._project_item(
+                "PVTI_1",
+                "2026-12-27T00:00:00Z",
+                "Fix bug",
+                extra={
+                    "comments": {
+                        "nodes": [
+                            {
+                                "author": {"login": "carol", "name": "Carol"},
+                                "bodyText": "nice",
+                                "createdAt": "2026-12-27T00:30:00Z",
+                            }
+                        ]
+                    },
+                    "timelineItems": {
+                        "nodes": [
+                            {
+                                "__typename": "ClosedEvent",
+                                "createdAt": "2026-12-27T01:00:00Z",
+                                "actor": {"login": "alice", "name": "Alice"},
+                            }
+                        ]
+                    },
+                },
+            )
+        ]
+
+        async def fake_fetch_project_items(org, number, first=50):
+            return list(items)
+
+        p._fetch_project_items = fake_fetch_project_items
+        sub = {"type": "project", "org": "org", "number": 1}
+        asyncio.run(p._init_subscription_cursor(SESSION, sub))
+        self.assertEqual(asyncio.run(p._get_cursor(SESSION, sub)), "2026-12-27T01:00:00Z")
+
+        async def empty_fetch(org, number, first=50):
+            return []
+
+        p._fetch_project_items = empty_fetch
+        asyncio.run(p._init_subscription_cursor(SESSION, sub))
+        self.assertEqual(asyncio.run(p._get_cursor(SESSION, sub)), "__EMPTY__")
+
+    def test_fetch_new_project_entries_keeps_newest_when_limited(self):
+        p, _ = self.make_plugin(max_entries=2)
+        items = [
+            self._project_item("PVTI_1", "2026-12-27T00:00:00Z", "newest"),
+            self._project_item("PVTI_2", "2026-12-26T00:00:00Z", "second"),
+            self._project_item("PVTI_3", "2026-12-25T00:00:00Z", "third"),
+            self._project_item("PVTI_4", "2026-12-24T00:00:00Z", "oldest"),
+        ]
+
+        async def fake_fetch_project_items(org, number, first=50):
+            return list(items)
+
+        p._fetch_project_items = fake_fetch_project_items
+        ne, cur = asyncio.run(p._fetch_new_project_entries("org", 1, "2000-01-01T00:00:00Z"))
+        self.assertEqual([e["title"] for e in ne], ["[Issue #1] newest", "[Issue #1] second"])
+        self.assertEqual(cur, "2026-12-27T00:00:00Z")
+
+    def test_project_draft_title_creator_and_no_double_zw(self):
+        p, _ = self.make_plugin()
+        draft = {
+            "id": "PVTI_D",
+            "createdAt": "2026-12-25T00:00:00Z",
+            "updatedAt": "2026-12-25T05:00:00Z",
+            "content": {
+                "__typename": "DraftIssue",
+                "id": "DI_1",
+                "title": "Draft idea",
+                "bodyText": "draft",
+                "createdAt": "2026-12-25T00:00:00Z",
+                "updatedAt": "2026-12-25T05:00:00Z",
+                "creator": {"login": "alice", "name": "Alice"},
+            },
+        }
+        e = asyncio.run(p._build_project_entry_dict(draft, "org", 1))
+        self.assertEqual(e["title"], "[Draft Issue] Draft idea")
+        self.assertEqual(e["author_display"], "Alice（alice）")
+        self.assertEqual(e["updates"], ["🆕 新建草稿卡片：Alice（alice）"])
+
+        item = self._project_item(
+            "PVTI_1",
+            "2026-12-27T00:00:00Z",
+            "Fix bug",
+            extra={
+                "comments": {
+                    "nodes": [
+                        {
+                            "author": {"login": "carol", "name": "Carol"},
+                            "bodyText": "ok",
+                            "createdAt": "2026-12-27T00:30:00Z",
+                        }
+                    ]
+                },
+                "timelineItems": {
+                    "nodes": [
+                        {
+                            "__typename": "ClosedEvent",
+                            "createdAt": "2026-12-27T01:00:00Z",
+                            "actor": {"login": "alice", "name": "Alice"},
+                        }
+                    ]
+                },
+            },
+        )
+        ent = asyncio.run(p._build_project_entry_dict(item, "org", 1))
+        self.assertFalse(any(u.endswith("\u200e") for u in ent["updates"]))
+        txt = asyncio.run(p._format_project_entries("org/1", [ent]))
+        self.assertNotIn("\u200e\u200e", txt)
+        self.assertIn("💬 评论", txt)
+
+    def test_project_query_includes_draft_creator(self):
+        src = (ROOT / "main.py").read_text(encoding="utf-8")
+        self.assertIn("creator { login ... on User { name } }", src)
+
+    # ---------- workflow 标题 ----------
+    def test_workflow_release_title_is_version_only(self):
+        for name in ("auto-release.yml", "release.yml"):
+            text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+            self.assertIn('TITLE="${TAG}"', text)
+            self.assertNotIn('TITLE="GitHub Dynamics 插件', text)
 
 
 if __name__ == "__main__":

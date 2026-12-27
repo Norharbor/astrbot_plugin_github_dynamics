@@ -40,7 +40,7 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          TITLE="GitHub Dynamics 插件 ${TAG}"
+          TITLE="${TAG}"
           VERSION="${TAG#v}"
           python scripts/render_release_body.py "$VERSION" > release-body.md
           if gh release view "$TAG" >/dev/null 2>&1; then
