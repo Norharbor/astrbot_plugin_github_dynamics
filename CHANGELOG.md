@@ -1,6 +1,6 @@
 # 更新日志
 
-## [Unreleased]
+## [0.5.0] - 2026-12-27
 
 ### 变更
 - 「AstrBot 插件行为」页现在完整列出所有指令：`gh` 由单个指令改为指令组，`subscribe` / `unsubscribe` / `setdownload` / `download` / `list` / `dnd` / `pushnow` / `check` / `help` 各自单独注册（保留 `sub` / `unsub` / `setdl` / `dl` / `ls` / `push` / `chk` / `h` 简写别名并带描述）；只发 `gh` 时由 AstrBot 自动渲染指令树。

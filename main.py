@@ -102,7 +102,7 @@ def get_group_id_from_session(session: str) -> str:
     "astrbot_plugin_github_dynamics",
     "Norharbor",
     "通过 GitHub API 监听用户动态、仓库(Issues/Commits/Releases)及组织项目动态，支持私有仓库，多会话独立订阅与定时推送",
-    "0.4.0",
+    "0.5.0",
     "https://github.com/Norharbor/astrbot_plugin_github_dynamics",
 )
 class GitHubDynamicsPlugin(Star):
@@ -3764,7 +3764,7 @@ class GitHubDynamicsPlugin(Star):
 
     async def _cmd_help(self, event: AstrMessageEvent):
         help_text = (
-            "📦 GitHub Dynamics 插件 v0.4.0\n"
+            "📦 GitHub Dynamics 插件 v0.5.0\n"
             "命令格式：gh 子命令 [参数]\n\n"
             "可用子命令：\n"
             "👉subscribe 目标（简写 sub）    - 订阅目标\n"
