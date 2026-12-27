@@ -1,0 +1,612 @@
+# -*- coding: utf-8 -*-
+"""astrbot_plugin_github_dynamics 的 stub 单测（不依赖真实 AstrBot 与网络）。
+
+运行：python -m unittest discover -s tests
+"""
+import asyncio
+import os
+import shutil
+import sys
+import tempfile
+import types
+import unittest
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+def _mk_tmp_dir(prefix):
+    path = os.path.join(str(ROOT), prefix + uuid.uuid4().hex[:10])
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+# ---------------------------------------------------------------- aiohttp stub
+try:
+    import aiohttp  # noqa: F401
+except Exception:  # pragma: no cover - 未安装 aiohttp 时使用 stub
+    aiohttp = types.ModuleType("aiohttp")
+
+    class _ClientSession:
+        def __init__(self, *args, **kwargs):
+            self.closed = False
+
+    aiohttp.ClientSession = _ClientSession
+    aiohttp.ClientTimeout = lambda *a, **k: None
+    aiohttp.ClientError = Exception
+    sys.modules["aiohttp"] = aiohttp
+
+
+# ---------------------------------------------------------------- astrbot stub
+class _StubLogger:
+    def info(self, *a, **k):
+        pass
+
+    def warning(self, *a, **k):
+        pass
+
+    def error(self, *a, **k):
+        pass
+
+    def debug(self, *a, **k):
+        pass
+
+
+class _StubMessageChain:
+    def __init__(self, chain=None, **kwargs):
+        self.chain = list(chain or [])
+
+    def message(self, text):
+        self.chain.append(text)
+
+    def at(self, name, qq=None):
+        self.chain.append(f"@{name}({qq})")
+
+
+class _StubFile:
+    def __init__(self, name=None, file=None, **kwargs):
+        self.name = name
+        self.file = file
+
+
+class _StubFilter:
+    @staticmethod
+    def command(*args, **kwargs):
+        def deco(fn):
+            return fn
+
+        return deco
+
+
+class _StubStar:
+    def __init__(self, context=None):
+        self.context = context
+        self.kv = {}
+
+    async def get_kv_data(self, key, default=None):
+        return self.kv.get(key, default)
+
+    async def put_kv_data(self, key, value):
+        self.kv[key] = value
+
+
+class _StubStarTools:
+    data_dir = None
+
+    @staticmethod
+    def get_data_dir(plugin_name):
+        if _StubStarTools.data_dir is None:
+            _StubStarTools.data_dir = _mk_tmp_dir(".ghd-test-data-")
+        return _StubStarTools.data_dir
+
+
+class _StubAstrBotConfig(dict):
+    def save_config(self):
+        pass
+
+
+class _StubAstrMessageEvent:
+    pass
+
+
+class _StubContext:
+    pass
+
+
+def _install_astrbot_stubs():
+    if "astrbot" in sys.modules:
+        return
+    astrbot = types.ModuleType("astrbot")
+    api = types.ModuleType("astrbot.api")
+    api.logger = _StubLogger()
+    api.AstrBotConfig = _StubAstrBotConfig
+    event_mod = types.ModuleType("astrbot.api.event")
+    event_mod.filter = _StubFilter()
+    event_mod.AstrMessageEvent = _StubAstrMessageEvent
+    event_mod.MessageChain = _StubMessageChain
+    star_mod = types.ModuleType("astrbot.api.star")
+    star_mod.Context = _StubContext
+    star_mod.Star = _StubStar
+    star_mod.StarTools = _StubStarTools
+
+    def _register(*args, **kwargs):
+        def deco(cls):
+            return cls
+
+        return deco
+
+    star_mod.register = _register
+    mc_mod = types.ModuleType("astrbot.api.message_components")
+    mc_mod.File = _StubFile
+
+    astrbot.api = api
+    sys.modules["astrbot"] = astrbot
+    sys.modules["astrbot.api"] = api
+    sys.modules["astrbot.api.event"] = event_mod
+    sys.modules["astrbot.api.star"] = star_mod
+    sys.modules["astrbot.api.message_components"] = mc_mod
+
+
+try:
+    import astrbot  # noqa: F401
+except Exception:  # pragma: no cover - 未安装 AstrBot 时使用 stub
+    _install_astrbot_stubs()
+
+import main as plugin_mod  # noqa: E402
+
+SESSION = "aiocqhttp:FriendMessage:1328072479"
+
+
+class FakeEvent:
+    def __init__(self, session=SESSION, user_id="1328072479", admin=True):
+        self.unified_msg_origin = session
+        self._user_id = user_id
+        self._admin = admin
+        self.message_str = "gh pushnow"
+
+    def is_admin(self):
+        return self._admin
+
+    def get_sender_id(self):
+        return self._user_id
+
+    def plain_result(self, text):
+        return text
+
+
+class FakeContext:
+    def __init__(self):
+        self.sent = []
+        self.fail = False
+
+    async def send_message(self, session, chain):
+        if self.fail:
+            raise RuntimeError("send failed")
+        self.sent.append((session, chain))
+
+
+def chain_text(chain):
+    return "".join(part for part in chain.chain if isinstance(part, str))
+
+
+def chain_files(chain):
+    return [part.name for part in chain.chain if isinstance(part, _StubFile)]
+
+
+BASE_CONFIG = {
+    "github_token": "fake-token",
+    "poll_interval": 1800,
+    "pushnow_batch_size": 3,
+    "max_entries": 3,
+    "timezone": "Asia/Shanghai",
+    "at_enable": False,
+    "whitelist": [],
+    "download_push_enabled": True,
+    "download_poll_interval": 60,
+    "download_limit_order": "latest",
+    "download_max_file_mb": 200,
+    "download_msg_threshold": 10,
+    "download_batch_size": 10,
+    "download_batch_interval": 3,
+    "dnd_enable": False,
+    "dnd_start": "23:00",
+    "dnd_end": "08:00",
+    "username_qq": [],
+    "proxy": "",
+    "custom_hosts": [],
+    "subscriptions": [],
+}
+
+
+class BasePluginTest(unittest.TestCase):
+    def setUp(self):
+        _StubStarTools.data_dir = _mk_tmp_dir(".ghd-test-")
+
+    def tearDown(self):
+        shutil.rmtree(_StubStarTools.data_dir or "", ignore_errors=True)
+        _StubStarTools.data_dir = None
+
+    def make_plugin(self, **overrides):
+        config = _StubAstrBotConfig(BASE_CONFIG)
+        config.update(overrides)
+        ctx = FakeContext()
+        plugin = plugin_mod.GitHubDynamicsPlugin(ctx, config)
+        return plugin, ctx
+
+    @staticmethod
+    def fake_download_item(plugin):
+        async def _fake(session, item):
+            for asset in item.get("assets", []) or []:
+                if asset.get("status") == "pending":
+                    d = plugin._session_download_dir(session)
+                    os.makedirs(d, exist_ok=True)
+                    path = os.path.join(d, asset["local_name"])
+                    with open(path, "wb") as fh:
+                        fh.write(b"PK\x03\x04" + b"fake zip body")
+                    asset["path"] = path
+                    asset["status"] = "ready"
+
+        return _fake
+
+    @staticmethod
+    def releases_fixture():
+        return [
+            {
+                "id": 500,
+                "tag_name": "v2.0.0-beta.1",
+                "name": "v2.0.0 Beta 1",
+                "html_url": "https://github.com/owner/repo/releases/tag/v2.0.0-beta.1",
+                "published_at": "2026-12-27T00:00:00Z",
+                "body": "beta notes",
+                "prerelease": True,
+                "draft": False,
+                "assets": [
+                    {
+                        "name": "app-beta.zip",
+                        "size": 100,
+                        "browser_download_url": "https://example.test/app-beta.zip",
+                        "url": "https://example.test/api/app-beta.zip",
+                    }
+                ],
+            },
+            {
+                "id": 400,
+                "tag_name": "v1.5.1",
+                "name": "Release 1.5.1",
+                "html_url": "https://github.com/owner/repo/releases/tag/v1.5.1",
+                "published_at": "2026-12-20T00:00:00Z",
+                "body": "stable notes",
+                "prerelease": False,
+                "draft": False,
+                "assets": [
+                    {
+                        "name": "app.zip",
+                        "size": 100,
+                        "browser_download_url": "https://example.test/app.zip",
+                        "url": "https://example.test/api/app.zip",
+                    }
+                ],
+            },
+        ]
+
+
+class MessageStyleTests(BasePluginTest):
+    def _build_msgs(self, style):
+        async def go():
+            kwargs = {} if style is None else {"message_style": style}
+            p, _ = self.make_plugin(**kwargs)
+            entries = [
+                {
+                    "title": "[Issue] #12: 修复下载问题",
+                    "link": "https://github.com/owner/repo/issues/12",
+                    "published": "2026-12-27 10:00:00",
+                    "content": "这是正文摘要内容",
+                    "updates": ["🟢 状态：开放中"],
+                    "author_display": "Alice（alice）",
+                    "author_login": "alice",
+                    "assignees_display": ["Bob（bob）"],
+                    "id": "1",
+                    "type": "issue",
+                }
+            ]
+            user_msg = await p._format_user_entries("alice", entries)
+            repo_msg = p._format_repo_entries("owner/repo", ["issues"], entries)
+            proj_msg = await p._format_project_entries("org/1", entries)
+            rel_msg = p._build_download_description(
+                "owner/repo",
+                {
+                    "tag_name": "v1.2.3",
+                    "name": "Release 1.2.3",
+                    "published_at": "2026-12-27T02:00:00Z",
+                    "body": "更新说明正文",
+                    "html_url": "https://github.com/owner/repo/releases/tag/v1.2.3",
+                },
+            )
+            return user_msg, repo_msg, proj_msg, rel_msg
+
+        return asyncio.run(go())
+
+    def test_detailed_is_default_and_contains_all_fields(self):
+        detailed = self._build_msgs("detailed")
+        default = self._build_msgs(None)
+        self.assertEqual(detailed, default)
+        user_msg, repo_msg, proj_msg, rel_msg = detailed
+        self.assertIn("这是正文摘要内容", user_msg)
+        self.assertIn("提出者：Alice（alice）", user_msg)
+        self.assertIn("➤ 🟢 状态：开放中", user_msg)
+        self.assertIn("https://github.com/owner/repo/issues/12", user_msg)
+        self.assertIn("📝 详情：这是正文摘要内容", repo_msg)
+        self.assertIn("🔔 指派给：Bob（bob）", repo_msg)
+        self.assertIn("➤ 🟢 状态：开放中", proj_msg)
+        self.assertIn("📝 更新说明：更新说明正文", rel_msg)
+
+    def test_concise_keeps_title_time_link_only(self):
+        user_msg, repo_msg, proj_msg, rel_msg = self._build_msgs("concise")
+        for msg in (user_msg, repo_msg, proj_msg):
+            self.assertIn("[Issue] #12: 修复下载问题", msg)
+            self.assertIn("🕐 时间：2026-12-27 10:00:00", msg)
+            self.assertIn("https://github.com/owner/repo/issues/12", msg)
+            self.assertNotIn("这是正文摘要内容", msg)
+            self.assertNotIn("➤", msg)
+            self.assertNotIn("提出者", msg)
+            self.assertNotIn("指派给", msg)
+        self.assertIn("📦 仓库更新：owner/repo", rel_msg)
+        self.assertIn("🏷️ 版本：v1.2.3（Release 1.2.3）", rel_msg)
+        self.assertIn("🕐 发布时间：2026-12-27 10:00:00", rel_msg)
+        self.assertIn("🔗 https://github.com/owner/repo/releases/tag/v1.2.3", rel_msg)
+        self.assertNotIn("更新说明", rel_msg)
+
+    def test_unknown_style_falls_back_to_detailed(self):
+        self.assertEqual(self._build_msgs("whatever"), self._build_msgs("detailed"))
+
+    def test_schema_has_new_options(self):
+        import json
+
+        schema = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
+        self.assertEqual(schema["message_style"]["options"], ["detailed", "concise"])
+        self.assertEqual(schema["message_style"]["default"], "detailed")
+        self.assertEqual(schema["download_prerelease"]["options"], ["stable", "include"])
+        self.assertEqual(schema["download_prerelease"]["default"], "include")
+
+
+class PrereleaseOptionTests(BasePluginTest):
+    def test_filter_download_releases(self):
+        releases = [
+            {"id": 5, "tag_name": "v2.0.0-beta.1", "prerelease": True, "draft": False},
+            {"id": 4, "tag_name": "v1.5.1", "prerelease": False, "draft": False},
+            {"id": 3, "tag_name": "v1.5.0-draft", "prerelease": False, "draft": True},
+            {"id": 2, "tag_name": "v1.4.0", "prerelease": False, "draft": False},
+        ]
+        p_default, _ = self.make_plugin()
+        self.assertEqual([r["id"] for r in p_default._filter_download_releases(releases)], [5, 4, 2])
+        p_inc, _ = self.make_plugin(download_prerelease="include")
+        self.assertEqual([r["id"] for r in p_inc._filter_download_releases(releases)], [5, 4, 2])
+        p_stable, _ = self.make_plugin(download_prerelease="stable")
+        self.assertEqual([r["id"] for r in p_stable._filter_download_releases(releases)], [4, 2])
+        # 空列表 / None 也安全
+        self.assertEqual(p_stable._filter_download_releases([]), [])
+        self.assertEqual(p_stable._filter_download_releases(None), [])
+
+    def _run_manual_push(self, plugin, ctx):
+        async def fake_rest(url, quiet_404=False):
+            self.assertIn("/releases?per_page=50", url)
+            return self.releases_fixture()
+
+        plugin._rest_api_get = fake_rest
+        plugin._download_item = self.fake_download_item(plugin)
+        event = FakeEvent()
+
+        async def go():
+            out = []
+            async for r in plugin._manual_push_release(event, "owner/repo"):
+                out.append(r)
+            return out
+
+        return asyncio.run(go())
+
+    def test_gh_download_include_picks_prerelease_and_sends_caption(self):
+        plugin, ctx = self.make_plugin(download_prerelease="include")
+        out = self._run_manual_push(plugin, ctx)
+        self.assertEqual(out, [])
+        self.assertEqual(len(ctx.sent), 2)
+        self.assertEqual(chain_files(ctx.sent[0][1]), ["app-beta.zip"])
+        caption = chain_text(ctx.sent[1][1])
+        self.assertIn("📦 下载完成：owner/repo", caption)
+        self.assertIn("🏷️ v2.0.0 Beta 1（v2.0.0-beta.1）", caption)
+        self.assertIn("🔗 https://github.com/owner/repo/releases/tag/v2.0.0-beta.1", caption)
+        # 发送完即清理状态
+        self.assertEqual(plugin._download_state.get(SESSION, {}), {})
+
+    def test_gh_download_stable_skips_prerelease_and_sends_caption(self):
+        plugin, ctx = self.make_plugin(download_prerelease="stable")
+        out = self._run_manual_push(plugin, ctx)
+        self.assertEqual(out, [])
+        self.assertEqual(len(ctx.sent), 2)
+        self.assertEqual(chain_files(ctx.sent[0][1]), ["app.zip"])
+        caption = chain_text(ctx.sent[1][1])
+        self.assertIn("📦 下载完成：owner/repo", caption)
+        self.assertIn("🏷️ Release 1.5.1（v1.5.1）", caption)
+        self.assertIn("🔗 https://github.com/owner/repo/releases/tag/v1.5.1", caption)
+
+    def test_gh_download_caption_uses_version_when_name_is_empty(self):
+        plugin, ctx = self.make_plugin(download_prerelease="include")
+        fixture = self.releases_fixture()
+
+        async def fake_rest(url, quiet_404=False):
+            rel = dict(fixture[1])
+            rel["name"] = ""
+            return [rel]
+
+        plugin._rest_api_get = fake_rest
+        plugin._download_item = self.fake_download_item(plugin)
+        event = FakeEvent()
+
+        async def go():
+            async for _ in plugin._manual_push_release(event, "owner/repo"):
+                pass
+
+        asyncio.run(go())
+        self.assertEqual(len(ctx.sent), 2)
+        self.assertIn("🏷️ 版本：v1.5.1", chain_text(ctx.sent[1][1]))
+
+    def test_gh_download_stable_when_only_prerelease_exists(self):
+        plugin, ctx = self.make_plugin(download_prerelease="stable")
+        fixture = [self.releases_fixture()[0]]
+
+        async def fake_rest(url, quiet_404=False):
+            return fixture
+
+        plugin._rest_api_get = fake_rest
+        plugin._download_item = self.fake_download_item(plugin)
+        event = FakeEvent()
+
+        async def go():
+            out = []
+            async for r in plugin._manual_push_release(event, "owner/repo"):
+                out.append(r)
+            return out
+
+        out = asyncio.run(go())
+        self.assertEqual(ctx.sent, [])
+        self.assertTrue(any("暂无正式版 Release" in str(x) for x in out), out)
+
+    def test_sweep_respects_stable_setting(self):
+        plugin, _ = self.make_plugin(download_prerelease="stable")
+        sub = {"type": "repo", "repo": "owner/repo", "events": ["releases"], "download": True}
+        plugin.subscriptions[SESSION] = [sub]
+        plugin._download_item = self.fake_download_item(plugin)
+
+        async def fake_rest(url, quiet_404=False):
+            return self.releases_fixture()
+
+        plugin._rest_api_get = fake_rest
+
+        async def go():
+            await plugin._set_download_cursor(SESSION, "owner/repo", "__EMPTY__")
+            await plugin._sweep_repo_downloads("owner/repo", [SESSION])
+            return await plugin._get_download_cursor(SESSION, "owner/repo")
+
+        cursor = asyncio.run(go())
+        items = plugin._download_state.get(SESSION, {})
+        self.assertEqual(len(items), 1)
+        item = next(iter(items.values()))
+        self.assertEqual(item["tag"], "v1.5.1")
+        self.assertEqual(cursor, "400")
+
+    def test_sweep_include_picks_prerelease(self):
+        plugin, _ = self.make_plugin(download_prerelease="include")
+        sub = {"type": "repo", "repo": "owner/repo", "events": ["releases"], "download": True}
+        plugin.subscriptions[SESSION] = [sub]
+        plugin._download_item = self.fake_download_item(plugin)
+
+        async def fake_rest(url, quiet_404=False):
+            return self.releases_fixture()
+
+        plugin._rest_api_get = fake_rest
+
+        async def go():
+            await plugin._set_download_cursor(SESSION, "owner/repo", "__EMPTY__")
+            await plugin._sweep_repo_downloads("owner/repo", [SESSION])
+            return await plugin._get_download_cursor(SESSION, "owner/repo")
+
+        cursor = asyncio.run(go())
+        items = plugin._download_state.get(SESSION, {})
+        item = next(iter(items.values()))
+        self.assertEqual(item["tag"], "v2.0.0-beta.1")
+        self.assertEqual(cursor, "500")
+
+
+class PushnowDndTests(BasePluginTest):
+    def _prepare(self, dnd=True, fail=False):
+        plugin, ctx = self.make_plugin()
+        ctx.fail = fail
+        sub = {"type": "user", "username": "alice"}
+        plugin.subscriptions[SESSION] = [sub]
+        plugin._is_dnd_active = lambda: dnd
+
+        async def fake_fetch_latest(sub, include_download=False):
+            return [
+                {
+                    "title": "[PushEvent] alice/repo",
+                    "link": "https://github.com/alice/repo",
+                    "published": "2026-12-27 10:00:00",
+                    "content": "推送了 1 个提交",
+                    "updates": [],
+                    "id": "777",
+                    "type": "user_event",
+                    "author_display": "Alice（alice）",
+                    "author_login": "alice",
+                    "assignees_display": [],
+                }
+            ]
+
+        async def fake_user_name(username):
+            return "Alice"
+
+        async def fake_latest_user_event(username):
+            return {"id": "777"}
+
+        plugin._fetch_latest_entries_force = fake_fetch_latest
+        plugin._fetch_user_name = fake_user_name
+        plugin._fetch_latest_user_event = fake_latest_user_event
+        return plugin, ctx, sub
+
+    def test_pushnow_during_dnd_pushes_and_resets_cursor(self):
+        plugin, ctx, sub = self._prepare(dnd=True)
+        event = FakeEvent()
+
+        async def go():
+            return [r async for r in plugin._cmd_pushnow(event)]
+
+        results = asyncio.run(go())
+        self.assertEqual(len(ctx.sent), 1)
+        text = chain_text(ctx.sent[0][1])
+        self.assertIn("[PushEvent] alice/repo", text)
+        self.assertFalse(any("暂不推送" in str(r) for r in results), results)
+        key = plugin._get_cursor_key(SESSION, sub)
+        self.assertEqual(plugin.kv.get(key), "777")
+
+    def test_pushnow_outside_dnd_keeps_cursor_untouched(self):
+        plugin, ctx, sub = self._prepare(dnd=False)
+        event = FakeEvent()
+
+        async def go():
+            return [r async for r in plugin._cmd_pushnow(event)]
+
+        asyncio.run(go())
+        self.assertEqual(len(ctx.sent), 1)
+        key = plugin._get_cursor_key(SESSION, sub)
+        self.assertNotIn(key, plugin.kv)
+
+    def test_pushnow_dnd_send_failure_does_not_reset_cursor(self):
+        plugin, ctx, sub = self._prepare(dnd=True, fail=True)
+        event = FakeEvent()
+
+        async def go():
+            return [r async for r in plugin._cmd_pushnow(event)]
+
+        results = asyncio.run(go())
+        self.assertTrue(any("推送失败" in str(r) for r in results), results)
+        key = plugin._get_cursor_key(SESSION, sub)
+        self.assertNotIn(key, plugin.kv)
+
+    def test_pushnow_dnd_index_only_resets_that_subscription(self):
+        plugin, ctx, sub = self._prepare(dnd=True)
+        other = {"type": "user", "username": "bob"}
+        plugin.subscriptions[SESSION].append(other)
+        event = FakeEvent()
+
+        async def go():
+            return [r async for r in plugin._cmd_pushnow(event, "1")]
+
+        asyncio.run(go())
+        self.assertEqual(len(ctx.sent), 1)
+        self.assertEqual(plugin.kv.get(plugin._get_cursor_key(SESSION, sub)), "777")
+        self.assertNotIn(plugin._get_cursor_key(SESSION, other), plugin.kv)
+
+
+if __name__ == "__main__":
+    unittest.main()

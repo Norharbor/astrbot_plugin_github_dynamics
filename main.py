@@ -100,7 +100,7 @@ def get_group_id_from_session(session: str) -> str:
 # ------------------------------- 主插件类 ------------------------------
 @register(
     "astrbot_plugin_github_dynamics",
-    "CecilyGao",
+    "Norharbor",
     "通过 GitHub API 监听用户动态、仓库(Issues/Commits/Releases)及组织项目动态，支持私有仓库，多会话独立订阅与定时推送",
     "0.1.21",
     "https://github.com/Norharbor/astrbot_plugin_github_dynamics",
@@ -1570,7 +1570,7 @@ class GitHubDynamicsPlugin(Star):
         if self._is_dnd_active():
             return (
                 f"🌙 免打扰：{self._dnd_range_text()}"
-                "（当前生效中，期间暂停推送，结束后统一获取更新）"
+                "（当前生效中，期间暂停自动推送，结束后统一获取更新；gh pushnow 仍可立即推送）"
             )
         return f"🌙 免打扰：{self._dnd_range_text()}（当前未生效）"
 
@@ -1713,6 +1713,25 @@ class GitHubDynamicsPlugin(Star):
         value = str(self.config.get("download_limit_order", "latest") or "latest").strip().lower()
         return "earliest" if value == "earliest" else "latest"
 
+    def _include_prerelease(self) -> bool:
+        """下载 Release 是否包含预发布版：stable=只下载正式版，include=包含预发布版。"""
+        value = str(self.config.get("download_prerelease", "include") or "include").strip().lower()
+        return value != "stable"
+
+    def _filter_download_releases(self, releases: List[Dict]) -> List[Dict]:
+        """过滤可供下载的 Release：草稿始终跳过；只下载正式版时跳过预发布版。"""
+        include_pre = self._include_prerelease()
+        result = []
+        for release in releases or []:
+            if not isinstance(release, dict):
+                continue
+            if release.get("draft"):
+                continue
+            if release.get("prerelease") and not include_pre:
+                continue
+            result.append(release)
+        return result
+
     def _select_download_release(self, new_releases: List[Dict]) -> Optional[Dict]:
         """从本轮新发现（最新在前）中只挑 1 个 Release 下载。
 
@@ -1777,8 +1796,9 @@ class GitHubDynamicsPlugin(Star):
     async def _init_download_cursor(self, session: str, repo: str):
         try:
             releases = await self._rest_api_get(
-                self._build_repo_api_url(repo, "releases", per_page=1)
+                self._build_repo_api_url(repo, "releases", per_page=MAX_SCAN_ENTRIES)
             )
+            releases = self._filter_download_releases(releases or [])
             cursor = str(releases[0].get("id", "")) if releases else "__EMPTY__"
             if not cursor:
                 cursor = "__EMPTY__"
@@ -1933,7 +1953,8 @@ class GitHubDynamicsPlugin(Star):
             version += f"（{name}）"
         lines.append(version)
         lines.append(f"🕐 发布时间：{published}")
-        lines.append(f"📝 更新说明：{body or '（无）'}")
+        if self._message_style() != "concise":
+            lines.append(f"📝 更新说明：{body or '（无）'}")
         link = release.get("html_url") or ""
         if link:
             lines.append(f"🔗 {link}")
@@ -2338,6 +2359,7 @@ class GitHubDynamicsPlugin(Star):
             if await self._repo_exists(repo) is False:
                 await self._handle_invalid_repo(repo)
             return
+        releases = self._filter_download_releases(releases)
         if not releases:
             return
         latest_id = str(releases[0].get("id", ""))
@@ -2851,24 +2873,31 @@ class GitHubDynamicsPlugin(Star):
             new_lines.append(line)
         return '\n'.join(new_lines)
 
+    def _message_style(self) -> str:
+        """推送消息详略程度：detailed（默认，完整信息）或 concise（简洁）。"""
+        value = str(self.config.get("message_style", "detailed") or "detailed").strip().lower()
+        return "concise" if value == "concise" else "detailed"
+
     # ========================= 消息格式化（纯文本，无表情） =========================
     async def _format_user_entries(self, username: str, entries: List[Dict]) -> str:
         display_name = entries[0].get("author_display", "") if entries else username
         if not display_name:
             name = await self._fetch_user_name(username)
             display_name = self._format_user_display_by_login(username, name)
+        concise = self._message_style() == "concise"
         lines = [f"👤 用户 {display_name} 的最新动态（{len(entries)} 条）：\n"]
         for i, e in enumerate(entries, 1):
             lines.append(f"  {i}. {e['title']}")
             if e.get("published"):
                 lines.append(f"     🕐 时间：{e['published']}")
-            if e.get("content"):
-                lines.append(f"     📝 {e['content']}")
-            for upd in e.get("updates", []):
-                lines.append(f"     ➤ {upd}‎")
-            author = e.get("author_display", "")
-            if author:
-                lines.append(f"     🙋 提出者：{author}‎")
+            if not concise:
+                if e.get("content"):
+                    lines.append(f"     📝 {e['content']}")
+                for upd in e.get("updates", []):
+                    lines.append(f"     ➤ {upd}‎")
+                author = e.get("author_display", "")
+                if author:
+                    lines.append(f"     🙋 提出者：{author}‎")
             if e.get("link"):
                 lines.append(f"     🔗 {e['link']}")
             lines.append("")
@@ -2877,40 +2906,44 @@ class GitHubDynamicsPlugin(Star):
     def _format_repo_entries(self, repo: str, event_types: List[str], entries: List[Dict]) -> str:
         icon_map = {"issues": "🐛", "commits": "🖥️", "releases": "📦"}
         icons = " ".join([icon_map.get(et, "🔔") for et in event_types])
+        concise = self._message_style() == "concise"
         lines = [f"{icons} 仓库 {repo} 的最新动态（{len(entries)} 条）：\n"]
         for i, e in enumerate(entries, 1):
             lines.append(f"  {i}. {e['title']}")
             if e.get("published"):
                 lines.append(f"     🕐 时间：{e['published']}")
-            if e.get("content"):
-                lines.append(f"     📝 详情：{e['content']}")
-            for upd in e.get("updates", []):
-                lines.append(f"     ➤ {upd}‎")
-            author = e.get("author_display", "")
-            if author:
-                lines.append(f"     🙋 提出者：{author}‎")
-            if e.get("assignees_display"):
-                ass_str = "，".join(e["assignees_display"])
-                lines.append(f"     🔔 指派给：{ass_str}‎")
+            if not concise:
+                if e.get("content"):
+                    lines.append(f"     📝 详情：{e['content']}")
+                for upd in e.get("updates", []):
+                    lines.append(f"     ➤ {upd}‎")
+                author = e.get("author_display", "")
+                if author:
+                    lines.append(f"     🙋 提出者：{author}‎")
+                if e.get("assignees_display"):
+                    ass_str = "，".join(e["assignees_display"])
+                    lines.append(f"     🔔 指派给：{ass_str}‎")
             if e.get("link"):
                 lines.append(f"     🔗 {e['link']}")
             lines.append("")
         return "\n".join(lines)
 
     async def _format_project_entries(self, project_id: str, entries: List[Dict]) -> str:
+        concise = self._message_style() == "concise"
         lines = [f"📢 组织项目 {project_id} 的最新动态（{len(entries)} 条）：\n"]
         for i, e in enumerate(entries, 1):
             lines.append(f"  {i}. {e['title']}")
             if e.get("published"):
                 lines.append(f"     🕐 时间：{e['published']}")
-            for upd in e.get("updates", []):
-                lines.append(f"     ➤ {upd}‎")
-            author = e.get("author_display", "")
-            if author:
-                lines.append(f"‎     🙋 提出者：{author}‎")
-            if e.get("assignees_display"):
-                ass_str = "，".join(e["assignees_display"])
-                lines.append(f"     🔔 指派给：{ass_str}‎")
+            if not concise:
+                for upd in e.get("updates", []):
+                    lines.append(f"     ➤ {upd}‎")
+                author = e.get("author_display", "")
+                if author:
+                    lines.append(f"‎     🙋 提出者：{author}‎")
+                if e.get("assignees_display"):
+                    ass_str = "，".join(e["assignees_display"])
+                    lines.append(f"     🔔 指派给：{ass_str}‎")
             if e.get("link"):
                 lines.append(f"     🔗 {e['link']}")
             lines.append("")
@@ -3160,7 +3193,7 @@ class GitHubDynamicsPlugin(Star):
             )
             return
         entries = await self._rest_api_get(
-            self._build_repo_api_url(repo, "releases", per_page=1), quiet_404=True
+            self._build_repo_api_url(repo, "releases", per_page=MAX_SCAN_ENTRIES), quiet_404=True
         )
         if entries is None:
             if await self._repo_exists(repo) is False:
@@ -3172,10 +3205,17 @@ class GitHubDynamicsPlugin(Star):
         if not entries:
             yield event.plain_result(f"❌ 仓库 {repo} 暂无 Release。")
             return
-        release = self._select_download_release(list(entries))
-        if not release:
-            yield event.plain_result("❌ 没有找到可下载的 Release。")
+        candidates = self._filter_download_releases(list(entries))
+        if not candidates:
+            if self._include_prerelease():
+                yield event.plain_result("❌ 没有找到可下载的 Release。")
+            else:
+                yield event.plain_result(
+                    f"❌ 仓库 {repo} 暂无正式版 Release"
+                    "（当前设置为只下载正式版；可在插件设置中把「下载 Release 是否包含预发布版」改为包含预发布版）。"
+                )
             return
+        release = candidates[0]
         try:
             release_id = int(release.get("id") or 0)
         except (TypeError, ValueError):
@@ -3216,8 +3256,23 @@ class GitHubDynamicsPlugin(Star):
         if not (stats.get("text") or stats.get("files") or stats.get("notified")):
             yield event.plain_result(f"❌ {repo} {tag} 没有可发送的附件。")
 
+    def _manual_release_caption(self, item: Dict) -> str:
+        """gh download 发送完附件后补发的收尾信息：标出本次下载的 Release 标题与版本号。"""
+        repo = str(item.get("repo") or "")
+        tag = str(item.get("tag") or "")
+        name = str(item.get("name") or "")
+        lines = [f"📦 下载完成：{repo}" if repo else "📦 下载完成"]
+        if name and name != tag:
+            lines.append(f"🏷️ {name}（{tag}）")
+        elif tag:
+            lines.append(f"🏷️ 版本：{tag}")
+        link = str(item.get("html_url") or "")
+        if link:
+            lines.append(f"🔗 {link}")
+        return chr(10).join(lines)
+
     async def _deliver_manual_item(self, session: str, item_id: str) -> Dict[str, int]:
-        """手动 gh download：只把超限/失败提示合并成一条文本，附件逐个发送。"""
+        """手动 gh download：只把超限/失败提示合并成一条文本，附件逐个发送，最后补发标题 / 版本信息。"""
         stats = {"text": 0, "files": 0, "notified": 0, "skipped": 0, "failed": 0}
         async with self._download_lock:
             items = self._download_state.get(session) or {}
@@ -3281,6 +3336,14 @@ class GitHubDynamicsPlugin(Star):
                     )
                 stats["files"] += 1
                 await self._save_download_state()
+            if stats["files"] > 0:
+                # 下载并发送完附件后补一条标题 / 版本提示，文件本身没写版本时也能确认下的是哪一版
+                caption = self._manual_release_caption(item)
+                if caption:
+                    if await self._send_message_with_mentions(session, caption):
+                        stats["caption"] = 1
+                    else:
+                        logger.warning(f"[GitHubDynamics] 发送下载版本提示失败: {item_id}")
             self._drop_finished_item(session, item)
             await self._save_download_state()
         return stats
@@ -3361,7 +3424,8 @@ class GitHubDynamicsPlugin(Star):
             if self._is_dnd_active():
                 yield event.plain_result(
                     f"🌙 免打扰总开关：已开启（{self._dnd_range_text()}）\n"
-                    "当前处于免打扰时段，期间暂停推送；结束后会自动统一获取并发送。"
+                    "当前处于免打扰时段，期间暂停自动推送（gh pushnow 仍可立即推送）；"
+                    "结束后会自动统一获取并发送。"
                 )
             else:
                 yield event.plain_result(
@@ -3419,12 +3483,9 @@ class GitHubDynamicsPlugin(Star):
         if not self.github_token:
             yield event.plain_result("❌ 未配置 github_token，无法执行推送")
             return
-        if self._is_dnd_active():
-            yield event.plain_result(
-                f"🌙 当前处于免打扰时段（{self._dnd_range_text()}），为避免打扰暂不推送；"
-                "免打扰结束后会自动统一获取期间的更新并发送。如需立即查询，请使用 gh check。"
-            )
-            return
+        # 免打扰时段内也允许手动立即推送：越过免打扰直接发；
+        # 推送成功后会把游标推进到最新，清掉这段时间积累的待推送并重新累计（见下方）。
+        was_dnd = self._is_dnd_active()
         session = get_session_id(event)
         items = self.subscriptions.get(session, [])
         if not items:
@@ -3480,12 +3541,26 @@ class GitHubDynamicsPlugin(Star):
                     "❌ 推送失败：消息可能被平台风控或长度限制拦截，"
                     "请稍后重试；也可用 gh check 单独查询某个目标。"
                 )
+            elif was_dnd:
+                await self._reset_subscription_cursors_after_pushnow(session, targets)
         else:
             yield event.plain_result(
                 "✅ 该订阅暂无最新动态。"
                 if index is not None
                 else "✅ 所有订阅均无最新动态。"
             )
+
+    async def _reset_subscription_cursors_after_pushnow(self, session: str, targets: List[Dict]):
+        """免打扰期间 gh pushnow 推送成功后：把订阅游标推进到当前最新。
+
+        这样免打扰期间积累的待推送被清除，之后的新动态从最新位置重新累计；
+        免打扰结束时不会再重复补发刚才已经推送过的内容。
+        """
+        for sub in targets:
+            try:
+                await self._init_subscription_cursor(session, sub)
+            except Exception as e:
+                logger.error(f"[GitHubDynamics] pushnow 后重置订阅游标失败: {e}")
 
     def _batch_pushnow_messages(self, msg_list: List[str]) -> List[str]:
         """按配置的仓库数量分条，每条消息内部仍会按字节上限继续切分。"""
@@ -3615,13 +3690,14 @@ class GitHubDynamicsPlugin(Star):
             "👉subscribe 目标（简写 sub）    - 订阅目标\n"
             "👉unsubscribe 序号（简写 unsub）    - 取消订阅\n"
             "👉setdownload 序号|作者/仓库    - 开启/关闭该仓库订阅的 Releases 下载推送\n"
-            "👉download 仓库    - 立即下载并推送该仓库最新 Release（无需订阅，需全局开关；提示合并成一条）\n"
+            "👉download 仓库    - 立即下载并推送该仓库最新 Release（无需订阅，需全局开关；发送完附件后附版本信息）\n"
             "👉download 序号    - 重新下载并发送该订阅仓库最近一条 Release（需已订阅、总开关开）\n"
             "👉list    - 列出当前会话的订阅\n"
             "👉dnd [on|off]    - 免打扰总开关（与设置页共用；不带参数查看状态）\n"
-            "👉pushnow [序号]    - 立即推送当前会话所有订阅（或指定序号，序号见 gh list）的最新 1 条动态（不带序号超过 2 条自动合并）\n"
+            "👉pushnow [序号]    - 立即推送当前会话所有订阅（或指定序号，序号见 gh list）的最新 1 条动态；免打扰期间也可用，推送成功后清除期间积压并重新累计（不带序号超过 2 条自动合并）\n"
             "👉check 目标    - 查询目标的最新动态（不订阅）\n"
-            "👉help    - 显示本帮助\n\n"
+            "👉help    - 显示本帮助\n"
+            "提示：插件设置里可调「推送消息详细程度」（message_style：detailed 详细 / concise 简洁）与「下载 Release 是否包含预发布版」（download_prerelease）。\n\n"
             "目标格式：\n"
             "- 用户：CecilyGao\n"
             "- 仓库：octocat/Hello-World[:events]   (events可选 issues,commits,releases，默认 commits，多选用逗号分隔)\n"

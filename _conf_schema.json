@@ -21,7 +21,7 @@
     "description": "启用 Releases 附件下载推送（全局总开关）",
     "type": "bool",
     "default": true,
-    "hint": "全局总开关。开启后，仍需在会话中执行 gh download <序号> 才会下载该仓库附件；下载订阅的仓库不再发普通 Releases 文本，而是按发布时间顺序发送「仓库描述 + 文件」，多个待发更新自动合并，超过条数阈值时分批发送。关闭总开关会立即删除已下载待发送的附件且不补发。"
+    "hint": "全局总开关。开启后，已用 gh setdownload 开启下载的仓库会自动下载并推送新 Release 附件，也可用 gh download <仓库|序号> 手动下载。下载订阅的仓库不再发普通 Releases 文本，而是按发布时间顺序发送「仓库描述 + 文件」，多个待发更新自动合并，超过条数阈值时分批发送。关闭总开关会立即删除已下载待发送的附件且不补发。"
   },
   "download_poll_interval": {
     "description": "Releases 下载扫描间隔（秒）",
@@ -42,6 +42,20 @@
     ],
     "default": "latest",
     "hint": "当一次扫描发现的新 Release 超过“每次最多推送条目数”时，下载仍只挑 1 个：latest 从最新 N 个里挑最新；earliest 从最早 N 个里挑最新，更新的版本留到下一轮继续；选择 earliest 时，下载推送末尾会提示该仓库还有多少条未推送。每次最多推送条目数为 0 时不限制。"
+  },
+  "download_prerelease": {
+    "description": "下载 Release 是否包含预发布版",
+    "type": "string",
+    "options": [
+      "stable",
+      "include"
+    ],
+    "labels": [
+      "只下载正式版（跳过预发布版）",
+      "包含预发布版"
+    ],
+    "default": "include",
+    "hint": "控制自动下载与 gh download 手动下载挑选 Release 的范围：stable 只挑正式版（跳过 GitHub 标记为 Pre-release 的版本，草稿始终跳过）；include 包含预发布版。默认 include（与之前行为一致）。只影响附件下载，不影响普通 Releases 文本推送。"
   },
   "download_max_file_mb": {
     "description": "单个附件大小上限（MB）",
@@ -73,6 +87,20 @@
     "default": 3,
     "hint": "单次推送每个订阅项最多显示多少条新动态，设为 0 则不限制"
   },
+  "message_style": {
+    "description": "推送消息详细程度",
+    "type": "string",
+    "options": [
+      "detailed",
+      "concise"
+    ],
+    "labels": [
+      "详细（标题 + 时间 + 摘要 + 作者 + 链接）",
+      "简洁（只保留标题 + 时间 + 链接）"
+    ],
+    "default": "detailed",
+    "hint": "控制定时轮询、gh pushnow、gh check、免打扰补发等文本推送的详略：detailed 显示完整内容；concise 每条只保留标题、时间和链接，去掉正文摘要、作者、指派等细节；附件下载推送的「仓库描述」在简洁模式下也会省略更新说明正文。"
+  },
   "timezone": {
     "description": "时区",
     "type": "string",
@@ -83,7 +111,7 @@
     "description": "启用固定时间免打扰",
     "type": "bool",
     "default": false,
-    "hint": "免打扰总开关，也可在聊天里用 gh dnd on / gh dnd off 切换，两处是同一个开关；开启后免打扰时段内暂停轮询与推送，时段结束后自动统一获取期间的更新并发送，插件重启也不会丢失"
+    "hint": "免打扰总开关，也可在聊天里用 gh dnd on / gh dnd off 切换，两处是同一个开关；开启后免打扰时段内暂停轮询与自动推送，时段结束后自动统一获取期间的更新并发送，插件重启也不会丢失。免打扰期间仍可用 gh pushnow 立即推送（推送成功后清除期间积压并重新累计），gh check 也不受影响。"
   },
   "dnd_start": {
     "description": "免打扰开始时间",
