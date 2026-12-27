@@ -44,7 +44,7 @@
     "hint": "当一次扫描发现的新 Release 超过“每次最多推送条目数”时，下载仍只挑 1 个：latest 从最新 N 个里挑最新；earliest 从最早 N 个里挑最新，更新的版本留到下一轮继续；选择 earliest 时，下载推送末尾会提示该仓库还有多少条未推送。每次最多推送条目数为 0 时不限制。"
   },
   "download_prerelease": {
-    "description": "下载预发布版",
+    "description": "Release 是否含预发布版",
     "type": "string",
     "options": [
       "stable",
@@ -55,7 +55,7 @@
       "包含预发布版"
     ],
     "default": "include",
-    "hint": "仅正式版会跳过预发布版（草稿始终跳过）；只影响附件下载。"
+    "hint": "仅正式版：轮询、gh pushnow、gh check、gh dl 与自动下载都跳过预发布版（草稿始终跳过）。"
   },
   "download_max_file_mb": {
     "description": "单个附件大小上限（MB）",

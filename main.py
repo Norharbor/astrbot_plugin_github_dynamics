@@ -1165,11 +1165,14 @@ class GitHubDynamicsPlugin(Star):
 
     # ========================= 仓库动态 =========================
     async def _fetch_latest_repo_entry(self, repo: str, event_type: str) -> Optional[Dict]:
-        per_page = MAX_SCAN_ENTRIES if event_type == "issues" else 1
+        # issues 需要多取一些再过滤 PR；releases 需要多取一些再按「仅正式版 / 含预发布版」过滤
+        per_page = MAX_SCAN_ENTRIES if event_type in ("issues", "releases") else 1
         url = self._build_repo_api_url(repo, event_type, per_page=per_page)
         data = await self._rest_api_get(url)
         if data and event_type == "issues":
             data = self._filter_issue_items(data)
+        if data and event_type == "releases":
+            data = self._filter_release_items(data)
         if data:
             return await self._build_repo_entry_dict(data[0], event_type, repo=repo)
         return None
@@ -1183,6 +1186,8 @@ class GitHubDynamicsPlugin(Star):
             return [], last_cursor
         if event_type == "issues":
             items = self._filter_issue_items(items)
+        elif event_type == "releases":
+            items = self._filter_release_items(items)
         if not items:
             return [], last_cursor
 
@@ -1775,8 +1780,12 @@ class GitHubDynamicsPlugin(Star):
         value = str(self.config.get("download_prerelease", "include") or "include").strip().lower()
         return value != "stable"
 
-    def _filter_download_releases(self, releases: List[Dict]) -> List[Dict]:
-        """过滤可供下载的 Release：草稿始终跳过；只下载正式版时跳过预发布版。"""
+    def _filter_release_items(self, releases: List[Dict]) -> List[Dict]:
+        """按 download_prerelease 过滤 Release：草稿始终跳过；仅正式版时跳过预发布版。
+
+        该过滤同时作用于 Releases 的文本推送（轮询订阅、gh pushnow、gh check）
+        与附件下载（自动下载、gh setdl 初始基线、gh dl 手动下载）。
+        """
         include_pre = self._include_prerelease()
         result = []
         for release in releases or []:
@@ -1788,6 +1797,10 @@ class GitHubDynamicsPlugin(Star):
                 continue
             result.append(release)
         return result
+
+    def _filter_download_releases(self, releases: List[Dict]) -> List[Dict]:
+        """兼容旧名：与 _filter_release_items 相同。"""
+        return self._filter_release_items(releases)
 
     def _select_download_release(self, new_releases: List[Dict]) -> Optional[Dict]:
         """从本轮新发现（最新在前）中只挑 1 个 Release 下载。
@@ -2881,7 +2894,7 @@ class GitHubDynamicsPlugin(Star):
                     # 自动推送时下载订阅的 Release 统一由下载队列发送「描述 + 文件」；
                     # gh pushnow 手动查询则包含最新 Release 文本（不触发下载）
                     continue
-                per_page = MAX_SCAN_ENTRIES if ev_type == "issues" else (self.max_entries or 10)
+                per_page = MAX_SCAN_ENTRIES if ev_type in ("issues", "releases") else (self.max_entries or 10)
                 url = self._build_repo_api_url(sub["repo"], ev_type, per_page=per_page)
                 items = await self._rest_api_get(url, quiet_404=True)
                 if items is None:
@@ -2890,6 +2903,8 @@ class GitHubDynamicsPlugin(Star):
                     continue
                 if items and ev_type == "issues":
                     items = self._filter_issue_items(items)
+                elif items and ev_type == "releases":
+                    items = self._filter_release_items(items)
                 if items:
                     for item in items[: self.max_entries or 10]:
                         entry = await self._build_repo_entry_dict(item, ev_type, repo=sub["repo"])
@@ -3698,7 +3713,7 @@ class GitHubDynamicsPlugin(Star):
             all_entries = []
             for ev_type in enabled_events:
                 yield event.plain_result(f"🔄 正在查询仓库 {repo_part} 的 {ev_type} ...")
-                per_page = MAX_SCAN_ENTRIES if ev_type == "issues" else (self.max_entries or 10)
+                per_page = MAX_SCAN_ENTRIES if ev_type in ("issues", "releases") else (self.max_entries or 10)
                 url = self._build_repo_api_url(repo_part, ev_type, per_page=per_page)
                 items = await self._rest_api_get(url, quiet_404=True)
                 if items is None:
@@ -3707,6 +3722,8 @@ class GitHubDynamicsPlugin(Star):
                     continue
                 if items and ev_type == "issues":
                     items = self._filter_issue_items(items)
+                elif items and ev_type == "releases":
+                    items = self._filter_release_items(items)
                 if items:
                     for item in items[: self.max_entries or 10]:
                         entry = await self._build_repo_entry_dict(item, ev_type, repo=repo_part)
@@ -3760,7 +3777,7 @@ class GitHubDynamicsPlugin(Star):
             "👉pushnow [序号]    - 立即推送当前会话所有订阅（或指定序号，序号见 gh list）的最新 1 条动态；免打扰期间也可用，推送成功后清除期间积压并重新累计（不带序号超过 2 条自动合并）\n"
             "👉check 目标    - 查询目标的最新动态（不订阅）\n"
             "👉help    - 显示本帮助\n"
-            "提示：插件设置里可调「推送消息详细程度」（message_style：detailed 详细 / concise 简洁）与「下载 Release 是否包含预发布版」（download_prerelease）。\n\n"
+            "提示：插件设置里可调「推送消息详细程度」（message_style：detailed 详细 / concise 简洁）与「Release 是否包含预发布版」（download_prerelease：同时作用于轮询、pushnow、check、gh dl 与自动下载）。\n\n"
             "目标格式：\n"
             "- 用户：CecilyGao\n"
             "- 仓库：octocat/Hello-World[:events]   (events可选 issues,commits,releases，默认 commits，多选用逗号分隔)\n"

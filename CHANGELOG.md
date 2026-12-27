@@ -1,5 +1,10 @@
 # 更新日志
 
+## [Unreleased]
+
+### 变更
+- `download_prerelease`（仅正式版 / 包含预发布版）由只管附件下载扩展为统一管理所有 Releases：定时轮询的 Releases 文本推送、`gh pushnow`、`gh check` 与 `gh dl` / 自动下载都按它过滤（草稿始终跳过）；设置页标题与提示同步改为「Release 是否含预发布版」。
+
 ## [0.3.0] - 2026-12-27
 
 ### 修复

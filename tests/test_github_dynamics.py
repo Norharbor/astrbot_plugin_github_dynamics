@@ -905,6 +905,144 @@ class BugFixTests(BasePluginTest):
             text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
             self.assertIn('TITLE="${TAG}"', text)
             self.assertNotIn('TITLE="GitHub Dynamics 插件', text)
+class ReleasePrereleaseScopeTests(BasePluginTest):
+    """download_prerelease 现在统一作用于 Releases 文本推送（轮询 / gh pushnow / gh check）与附件下载。"""
+
+    @staticmethod
+    def _releases_fixture():
+        return [
+            {
+                "id": 500,
+                "tag_name": "v2.0.0-beta.1",
+                "name": "v2.0.0 Beta 1",
+                "html_url": "https://github.com/o/r/releases/tag/v2.0.0-beta.1",
+                "published_at": "2026-12-27T00:00:00Z",
+                "body": "beta notes",
+                "prerelease": True,
+                "draft": False,
+                "assets": [],
+            },
+            {
+                "id": 400,
+                "tag_name": "v1.5.0",
+                "name": "Release 1.5.0",
+                "html_url": "https://github.com/o/r/releases/tag/v1.5.0",
+                "published_at": "2026-12-20T00:00:00Z",
+                "body": "stable notes",
+                "prerelease": False,
+                "draft": False,
+                "assets": [],
+            },
+        ]
+
+    def _fake_rest(self, p):
+        async def fake_rest(url, quiet_404=False):
+            if "/releases?" in url:
+                return [dict(x) for x in self._releases_fixture()]
+            return []
+
+        p._rest_api_get = fake_rest
+
+    def test_fetch_new_repo_entries_releases_respects_mode(self):
+        p_stable, _ = self.make_plugin(download_prerelease="stable")
+        self._fake_rest(p_stable)
+        news, cur = asyncio.run(p_stable._fetch_new_repo_entries("o/r", "releases", "0"))
+        self.assertEqual([e["title"] for e in news], ["[Release] v1.5.0: Release 1.5.0"])
+        self.assertEqual(cur, "400")
+
+        p_inc, _ = self.make_plugin(download_prerelease="include")
+        self._fake_rest(p_inc)
+        news, cur = asyncio.run(p_inc._fetch_new_repo_entries("o/r", "releases", "0"))
+        self.assertEqual(len(news), 2)
+        self.assertIn("v2.0.0-beta.1", news[0]["title"])
+        self.assertEqual(cur, "500")
+
+    def test_fetch_latest_repo_entry_releases_respects_mode(self):
+        p_stable, _ = self.make_plugin(download_prerelease="stable")
+        self._fake_rest(p_stable)
+        latest = asyncio.run(p_stable._fetch_latest_repo_entry("o/r", "releases"))
+        self.assertIn("v1.5.0", latest["title"])
+
+        p_inc, _ = self.make_plugin(download_prerelease="include")
+        self._fake_rest(p_inc)
+        latest = asyncio.run(p_inc._fetch_latest_repo_entry("o/r", "releases"))
+        self.assertIn("v2.0.0-beta.1", latest["title"])
+
+    def test_fetch_latest_entries_force_releases_respects_mode(self):
+        sub = {"type": "repo", "repo": "o/r", "events": ["releases"]}
+        p_stable, _ = self.make_plugin(download_prerelease="stable")
+        self._fake_rest(p_stable)
+        entries = asyncio.run(p_stable._fetch_latest_entries_force(sub, include_download=True))
+        self.assertEqual([e["title"] for e in entries], ["[Release] v1.5.0: Release 1.5.0"])
+
+        p_inc, _ = self.make_plugin(download_prerelease="include")
+        self._fake_rest(p_inc)
+        entries = asyncio.run(p_inc._fetch_latest_entries_force(sub, include_download=True))
+        self.assertEqual([e["title"] for e in entries], ["[Release] v2.0.0-beta.1: v2.0.0 Beta 1"])
+
+    def test_cmd_check_releases_respects_mode(self):
+        async def fake_repo_exists(repo):
+            return True
+
+        p, ctx = self.make_plugin(download_prerelease="stable")
+        p._repo_exists = fake_repo_exists
+        self._fake_rest(p)
+        ev = FakeEvent()
+
+        async def go():
+            return [x async for x in p._cmd_check(ev, "o/r:releases")]
+
+        asyncio.run(go())
+        text = chain_text(ctx.sent[-1][1])
+        self.assertIn("v1.5.0", text)
+        self.assertNotIn("v2.0.0-beta.1", text)
+
+        p2, ctx2 = self.make_plugin(download_prerelease="include")
+        p2._repo_exists = fake_repo_exists
+        self._fake_rest(p2)
+
+        async def go2():
+            return [x async for x in p2._cmd_check(ev, "o/r:releases")]
+
+        asyncio.run(go2())
+        text2 = chain_text(ctx2.sent[-1][1])
+        self.assertIn("v2.0.0-beta.1", text2)
+
+    def test_poll_releases_text_respects_mode(self):
+        async def fake_repo_exists(repo):
+            return True
+
+        # stable：轮询 Release 文本推送不出现预发布版
+        p, ctx = self.make_plugin(download_prerelease="stable")
+        p._repo_exists = fake_repo_exists
+        self._fake_rest(p)
+        sub = {"type": "repo", "repo": "o/r", "events": ["releases"]}
+        p.subscriptions[SESSION] = [sub]
+
+        async def poll(p):
+            await p._set_cursor(SESSION, sub, "0", "releases")
+            ctx.sent.clear()
+            await p._do_poll()
+
+        asyncio.run(poll(p))
+        text = chain_text(ctx.sent[0][1])
+        self.assertIn("v1.5.0", text)
+        self.assertNotIn("v2.0.0-beta.1", text)
+
+        # include：预发布版也会推
+        p2, ctx2 = self.make_plugin(download_prerelease="include")
+        p2._repo_exists = fake_repo_exists
+        self._fake_rest(p2)
+        p2.subscriptions[SESSION] = [dict(sub)]
+
+        async def poll2():
+            await p2._set_cursor(SESSION, sub, "0", "releases")
+            ctx2.sent.clear()
+            await p2._do_poll()
+
+        asyncio.run(poll2())
+        text2 = chain_text(ctx2.sent[0][1])
+        self.assertIn("v2.0.0-beta.1", text2)
 
 
 if __name__ == "__main__":

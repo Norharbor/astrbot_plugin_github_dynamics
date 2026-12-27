@@ -52,7 +52,7 @@
 | `download_push_enabled` | bool | `true` | 下载推送总开关。开启后，已用 `gh setdownload` 开启下载的仓库会自动下载并推送新 Release 附件，也可用 `gh download <仓库|序号>` 手动下载。下载订阅的仓库不再发普通 Releases 文本，而是按发布时间顺序发送「仓库描述 + 文件」，多个待发更新自动合并，超过条数阈值时分批发送。关闭总开关会立即删除已下载待发送的附件且不补发。 |
 | `download_poll_interval` | int | 60 | Releases 下载扫描间隔（秒），独立于普通轮询，最低 30 秒。越小附件发出越快，但 GitHub API 调用越频繁。 |
 | `download_limit_order` | string | `latest` | 新 Release 超过“每次最多推送条目数”时的下载选取方式：`latest` 从最新 N 个里取最新 1 个；`earliest` 从最早 N 个里取最新 1 个，更新的留到下一轮；选择 `earliest` 时，下载推送末尾会提示该仓库还有多少条未推送。 |
-| `download_prerelease` | string | `include` | 下载 Release 是否包含预发布版：`stable` 只下载正式版（跳过预发布版，草稿始终跳过）；`include` 包含预发布版。自动下载、开启下载时的基线与 `gh download` 手动下载均遵循该设置；只影响附件下载，不影响普通 Releases 文本推送。 |
+| `download_prerelease` | string | `include` | Release 是否含预发布版：`stable` 仅正式版（跳过预发布版，草稿始终跳过）；`include` 包含预发布版。统一作用于定时轮询的 Releases 文本推送、`gh pushnow`、`gh check`、`gh download` 与自动下载/开启下载基线。 |
 | `download_max_file_mb` | int | 200 | 单个附件大小上限（MB）；超限的附件不下载，改为发送提示与 GitHub 下载地址。 |
 | `download_msg_threshold` | int | 10 | 合并发送的消息条数阈值。一次合并的消息总数超过该值时改为分批发送（1 条描述 + 1 个文件各算 1 条）。 |
 | `download_batch_size` | int | 10 | 分批发送时每批最多消息条数。 |
@@ -153,7 +153,7 @@ gh dl gitee.com/owner/repo
 全局关或仓库未开启下载时，只正常推送 Releases 文本；仅全局开+仓库开时，该仓库不再发普通 Release 文本，改由下载队列发送「描述 + 文件」。关闭总开关会立即删除已下载待发送的附件，且这些更新不会在重新开启后补发。
 
 - **发现与下载**：下载巡检独立于普通轮询，默认每 60 秒（`download_poll_interval`，最低 30 秒）检查已开启下载的仓库，发现新 Release 立即下载。每轮只挑 1 个 Release 下载：新 Release 未超过 `max_entries` 时取最新一个；超过时按 `download_limit_order` 决定——`latest` 取最新 N 个里最新的 1 个，`earliest` 取最早 N 个里最新的 1 个，并把更新的版本留到下一轮。选择 `earliest` 时，该仓库的下载推送末尾会追加一条「还有 N 条更新未推送，下一轮继续」的提示。下载时不缓存 URL、不重复使用旧文件；免打扰期间也照常扫描与下载。
-- **预发布版**：`download_prerelease` 设为 `stable` 时只下载正式版（跳过 GitHub 标记为 Pre-release 的版本，草稿始终跳过）；默认 `include` 包含预发布版。自动下载、开启下载时的基线与 `gh download` 手动下载都按该设置挑选 Release；只影响附件下载，不影响普通 Releases 文本推送。
+- **预发布版**：`download_prerelease` 设为 `stable` 时只用正式版（跳过 GitHub 标记为 Pre-release 的版本，草稿始终跳过）；默认 `include` 包含预发布版。该设置统一作用于所有 Releases：定时轮询的 Releases 文本推送、`gh pushnow`、`gh check`、`gh download` 与自动下载/开启下载基线。
 - **多会话广播**：同一仓库被多个会话订阅时，每个会话都会收到各自的一份附件；每个会话的下载与发送状态相互独立。
 - **发送格式**：按仓库发布时间从早到晚排序；每个仓库先发送描述文本（仓库、版本、发布时间、说明、链接；`message_style` 为 `concise` 时省略更新说明正文），再逐个发送附件，单条更新也遵循「先描述后文件」。同一会话累计到 2 个及以上仓库更新时合并成一轮发送。附件使用原始文件名（如 `foxhound-windows-x64.zip`），描述文本中已明确标注所属仓库。
 - **风控分批**：合并消息按条数计算（1 条描述 + 1 个文件各算 1 条）。总数超过 `download_msg_threshold` 时，按 `download_batch_size` 每批发送，并在批间等待 `download_batch_interval` 秒。
