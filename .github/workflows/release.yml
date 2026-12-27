@@ -1,0 +1,51 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && python -m pip install "aiohttp>=3.8.0"
+
+      - name: Check and test
+        run: |
+          python -m py_compile main.py
+          python -c "import json; json.load(open('_conf_schema.json', encoding='utf-8')); print('schema ok')"
+          python -m unittest discover -s tests -v
+
+      - name: Build release package
+        run: python scripts/build_release.py
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          TITLE="GitHub Dynamics 插件 ${TAG}"
+          VERSION="${TAG#v}"
+          python scripts/render_release_body.py "$VERSION" > release-body.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.zip dist/SHA256SUMS.txt --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes-file release-body.md
+          else
+            gh release create "$TAG" dist/*.zip dist/SHA256SUMS.txt --title "$TITLE" --notes-file release-body.md --verify-tag
+          fi
