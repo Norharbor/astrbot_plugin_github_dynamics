@@ -1,6 +1,6 @@
 # 更新日志
 
-## [Unreleased]
+## [0.2.0] - 2026-12-27
 
 ### 新增
 - 新增 `download_prerelease` 设置项：可选「只下载正式版」（`stable`）或「包含预发布版」（`include`，默认）。自动下载、开启下载时的基线与 `gh download` 手动下载会按该设置筛选 Release（草稿始终跳过）；只影响附件下载，不影响普通 Releases 文本推送。
