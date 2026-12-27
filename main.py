@@ -3806,59 +3806,81 @@ class GitHubDynamicsPlugin(Star):
         else:
             return f"项目 {sub['org']}/{sub['number']}"
 
-    @filter.command(
-        "gh",
-        desc="GitHub 动态推送：订阅/取消订阅、Releases 下载推送、立即推送、查询动态、免打扰总开关",
-    )
-    async def gh(self, event: AstrMessageEvent):
-        full_text = event.message_str.strip()
-        parts = full_text.split()
-        if len(parts) < 2:
-            yield event.plain_result("请提供子命令，例如：gh subscribe octocat。输入 'gh help' 查看帮助。")
+    # ========================= 指令组 gh（供 AstrBot「插件行为」页展示全部指令） =========================
+    @filter.command_group("gh")
+    def gh(self):
+        """GitHub 动态推送：订阅/取消订阅、Releases 下载推送、立即推送、查询动态、免打扰总开关"""
+        pass
+
+    @staticmethod
+    def _subcommand_args(event: AstrMessageEvent) -> str:
+        """取「gh <子命令>」之后的参数文本（合并多余空白，和旧 gh 入口的解析保持一致）。"""
+        parts = (event.message_str or "").strip().split(None, 2)
+        return " ".join(parts[2].split()) if len(parts) > 2 else ""
+
+    @gh.command("subscribe", alias={"sub"})
+    async def gh_subscribe(self, event: AstrMessageEvent):
+        """订阅用户 / 仓库 / 组织项目（简写 sub）"""
+        target = self._subcommand_args(event)
+        if not target:
+            yield event.plain_result("请提供要订阅的目标。输入 'gh help' 查看格式。")
             return
+        async for result in self._cmd_subscribe(event, target):
+            yield result
 
-        subcmd = parts[1].lower()
-        args = parts[2:] if len(parts) > 2 else []
+    @gh.command("unsubscribe", alias={"unsub"})
+    async def gh_unsubscribe(self, event: AstrMessageEvent):
+        """取消订阅，不带序号时列出当前订阅（简写 unsub）"""
+        args = self._subcommand_args(event).split()
+        async for result in self._cmd_unsubscribe(event, args[0] if args else None):
+            yield result
 
-        if subcmd in ["subscribe", "sub"]:
-            if not args:
-                yield event.plain_result("请提供要订阅的目标。输入 'gh help' 查看格式。")
-                return
-            target = " ".join(args)
-            async for result in self._cmd_subscribe(event, target):
-                yield result
-        elif subcmd in ["unsubscribe", "unsub"]:
-            index = args[0] if args else None
-            async for result in self._cmd_unsubscribe(event, index):
-                yield result
-        elif subcmd in ["setdownload", "setdl"]:
-            index = args[0] if args else None
-            async for result in self._cmd_setdownload(event, index):
-                yield result
-        elif subcmd in ["download", "dl"]:
-            target = args[0] if args else None
-            async for result in self._cmd_download(event, target):
-                yield result
-        elif subcmd in ["list", "ls"]:
-            async for result in self._cmd_list(event):
-                yield result
-        elif subcmd in ["dnd"]:
-            arg = args[0] if args else None
-            async for result in self._cmd_dnd(event, arg):
-                yield result
-        elif subcmd in ["pushnow", "push"]:
-            index = args[0] if args else None
-            async for result in self._cmd_pushnow(event, index):
-                yield result
-        elif subcmd in ["check", "chk"]:
-            if not args:
-                yield event.plain_result("请提供要查询的目标。输入 'gh help' 查看格式。")
-                return
-            target = " ".join(args)
-            async for result in self._cmd_check(event, target):
-                yield result
-        elif subcmd in ["help", "h"]:
-            async for result in self._cmd_help(event):
-                yield result
-        else:
-            yield event.plain_result(f"未知子命令: {subcmd}。输入 'gh help' 查看帮助。")
+    @gh.command("setdownload", alias={"setdl"})
+    async def gh_setdownload(self, event: AstrMessageEvent):
+        """开启 / 关闭该仓库订阅的 Releases 下载推送（简写 setdl）"""
+        args = self._subcommand_args(event).split()
+        async for result in self._cmd_setdownload(event, args[0] if args else None):
+            yield result
+
+    @gh.command("download", alias={"dl"})
+    async def gh_download(self, event: AstrMessageEvent):
+        """立即下载并推送 Release 附件，可填仓库或序号（简写 dl）"""
+        args = self._subcommand_args(event).split()
+        async for result in self._cmd_download(event, args[0] if args else None):
+            yield result
+
+    @gh.command("list", alias={"ls"})
+    async def gh_list(self, event: AstrMessageEvent):
+        """列出当前会话的订阅（简写 ls）"""
+        async for result in self._cmd_list(event):
+            yield result
+
+    @gh.command("dnd")
+    async def gh_dnd(self, event: AstrMessageEvent):
+        """免打扰总开关：on / off / status（不带参数查看状态）"""
+        args = self._subcommand_args(event).split()
+        async for result in self._cmd_dnd(event, args[0] if args else None):
+            yield result
+
+    @gh.command("pushnow", alias={"push"})
+    async def gh_pushnow(self, event: AstrMessageEvent):
+        """立即推送最新动态，可带序号（简写 push）"""
+        args = self._subcommand_args(event).split()
+        async for result in self._cmd_pushnow(event, args[0] if args else None):
+            yield result
+
+    @gh.command("check", alias={"chk"})
+    async def gh_check(self, event: AstrMessageEvent):
+        """查询指定目标的最新动态，不订阅（简写 chk）"""
+        target = self._subcommand_args(event)
+        if not target:
+            yield event.plain_result("请提供要查询的目标。输入 'gh help' 查看格式。")
+            return
+        async for result in self._cmd_check(event, target):
+            yield result
+
+    @gh.command("help", alias={"h"})
+    async def gh_help(self, event: AstrMessageEvent):
+        """显示帮助（简写 h）"""
+        async for result in self._cmd_help(event):
+            yield result

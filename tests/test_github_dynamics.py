@@ -72,11 +72,36 @@ class _StubFile:
         self.file = file
 
 
+class _StubCommandGroup:
+    """模拟 AstrBot 的 RegisteringCommandable（指令组）。"""
+
+    def __init__(self, name, desc=""):
+        self.group_name = name
+        self.desc = desc
+        self.subcommands = []  # [(name, aliases, handler, desc)]
+
+    def command(self, name, alias=None, **kwargs):
+        def deco(fn):
+            self.subcommands.append(
+                (name, set(alias or set()), fn, kwargs.get("desc") or (fn.__doc__ or "").strip())
+            )
+            return fn
+
+        return deco
+
+
 class _StubFilter:
     @staticmethod
     def command(*args, **kwargs):
         def deco(fn):
             return fn
+
+        return deco
+
+    @staticmethod
+    def command_group(name, **kwargs):
+        def deco(fn):
+            return _StubCommandGroup(name, kwargs.get("desc") or (fn.__doc__ or "").strip())
 
         return deco
 
@@ -1043,6 +1068,88 @@ class ReleasePrereleaseScopeTests(BasePluginTest):
         asyncio.run(poll2())
         text2 = chain_text(ctx2.sent[0][1])
         self.assertIn("v2.0.0-beta.1", text2)
+
+
+class CommandGroupRegistrationTests(BasePluginTest):
+    """AstrBot「插件行为」页读取的指令组 / 子命令注册。"""
+
+    EXPECTED = {
+        "subscribe": {"sub"},
+        "unsubscribe": {"unsub"},
+        "setdownload": {"setdl"},
+        "download": {"dl"},
+        "list": {"ls"},
+        "dnd": set(),
+        "pushnow": {"push"},
+        "check": {"chk"},
+        "help": {"h"},
+    }
+
+    def test_gh_is_command_group_with_all_subcommands(self):
+        grp = plugin_mod.GitHubDynamicsPlugin.gh
+        self.assertIsInstance(grp, _StubCommandGroup)
+        self.assertEqual(grp.group_name, "gh")
+        self.assertTrue(grp.desc)
+        got = {name: aliases for name, aliases, fn, desc in grp.subcommands}
+        self.assertEqual(got, self.EXPECTED)
+        for name, aliases, fn, desc in grp.subcommands:
+            self.assertTrue(desc, f"{name} 缺少描述")
+            self.assertTrue(callable(fn))
+
+    def test_subcommand_args_parsing(self):
+        p, _ = self.make_plugin()
+        ev = FakeEvent()
+        ev.message_str = "gh check   owner/repo:issues, commits"
+        self.assertEqual(p._subcommand_args(ev), "owner/repo:issues, commits")
+        ev.message_str = "gh sub torvalds"
+        self.assertEqual(p._subcommand_args(ev), "torvalds")
+        ev.message_str = "gh list"
+        self.assertEqual(p._subcommand_args(ev), "")
+        ev.message_str = "gh dnd"
+        self.assertEqual(p._subcommand_args(ev), "")
+
+    def test_subcommand_handlers_dispatch(self):
+        p, _ = self.make_plugin()
+        ev = FakeEvent()
+
+        async def collect(agen):
+            return [x async for x in agen]
+
+        ev.message_str = "gh list"
+        out = asyncio.run(collect(p.gh_list(ev)))
+        self.assertIn("当前会话没有任何订阅", out[0])
+
+        ev.message_str = "gh sub"
+        out = asyncio.run(collect(p.gh_subscribe(ev)))
+        self.assertIn("请提供要订阅的目标", out[0])
+
+        ev.message_str = "gh chk"
+        out = asyncio.run(collect(p.gh_check(ev)))
+        self.assertIn("请提供要查询的目标", out[0])
+
+        ev.message_str = "gh dl"
+        out = asyncio.run(collect(p.gh_download(ev)))
+        self.assertIn("用法", out[0])
+
+        ev.message_str = "gh dnd"
+        out = asyncio.run(collect(p.gh_dnd(ev)))
+        self.assertIn("免打扰总开关", out[0])
+
+        ev.message_str = "gh unsub"
+        out = asyncio.run(collect(p.gh_unsubscribe(ev)))
+        self.assertIn("当前会话没有任何订阅", out[0])
+
+        ev.message_str = "gh setdl"
+        out = asyncio.run(collect(p.gh_setdownload(ev)))
+        self.assertIn("当前会话没有任何订阅", out[0])
+
+        ev.message_str = "gh push"
+        out = asyncio.run(collect(p.gh_pushnow(ev)))
+        self.assertIn("当前会话没有任何订阅", out[0])
+
+        ev.message_str = "gh h"
+        out = asyncio.run(collect(p.gh_help(ev)))
+        self.assertIn("GitHub Dynamics 插件", out[0])
 
 
 if __name__ == "__main__":
